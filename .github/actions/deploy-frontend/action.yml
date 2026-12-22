@@ -28,6 +28,11 @@ runs:
           echo '📦 Ensuring dependencies are up to date...'
           bun install
 
+          echo '🧹 Clearing any stale Next.js build lock from prior interrupted runs...'
+          pkill -f "next build" || true
+          sleep 1
+          rm -f apps/web/.next/lock
+
           echo '🏗️ Compiling Next.js production build via Turbopack...'
           bun run build:frontend
 
