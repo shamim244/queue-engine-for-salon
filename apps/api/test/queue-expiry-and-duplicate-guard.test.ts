@@ -422,7 +422,7 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
         customerPhone: '9844400001',
         serviceId: salon.services[0].id,
         serviceName: salon.services[0].name,
-        scheduledDate: getSalonBusinessDate(DEFAULT_TIMEZONE),
+        scheduledDate: addDaysToDateStr(getSalonBusinessDate(DEFAULT_TIMEZONE), 1),
         slotStartTime: '17:00',
         slotEndTime: '17:30',
         durationMinutes: 30,
@@ -499,16 +499,82 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
       expect(myActiveData.activeTicketForSalon?.status).toBe('PAUSED');
       expect(myActiveData.activeTicketForSalon?.isMine).toBe(true);
 
-      // GET /api/queue/customer/:phone includes PAUSED, notes, groomingTags, activeTickets
-      const histRes = await app.handle(
+      // Authenticated owner GET /api/queue/customer/:phone includes PAUSED, notes, groomingTags, activeTickets
+      const histAuthRes = await app.handle(
+        new Request('http://localhost/api/queue/customer/9855500001', {
+          headers: { Authorization: `Bearer ${cust.token}` },
+        })
+      );
+      expect(histAuthRes.status).toBe(200);
+      const histAuthData = await histAuthRes.json();
+      expect(histAuthData.activeTicket?.id).toBe(myTicket.id);
+      expect(histAuthData.activeTickets?.length).toBeGreaterThanOrEqual(1);
+      expect(histAuthData.activeTicket?.notes).toBe('Mid fade with scissor trim');
+      expect(histAuthData.activeTicket?.groomingTags).toEqual(['mid-fade']);
+
+      // Unauthenticated GET /api/queue/customer/:phone keeps non-PII queue recovery but strips notes/groomingTags & masks phone
+      const histAnonRes = await app.handle(
         new Request('http://localhost/api/queue/customer/9855500001')
       );
-      expect(histRes.status).toBe(200);
-      const histData = await histRes.json();
-      expect(histData.activeTicket?.id).toBe(myTicket.id);
-      expect(histData.activeTickets?.length).toBeGreaterThanOrEqual(1);
-      expect(histData.activeTicket?.notes).toBe('Mid fade with scissor trim');
-      expect(histData.activeTicket?.groomingTags).toEqual(['mid-fade']);
+      expect(histAnonRes.status).toBe(200);
+      const histAnonData = await histAnonRes.json();
+      expect(histAnonData.activeTicket?.id).toBe(myTicket.id);
+      expect(histAnonData.activeTicket?.customerPhone).toContain('***');
+      expect(histAnonData.activeTicket?.notes).toBeUndefined();
+      expect(histAnonData.activeTicket?.groomingTags).toBeUndefined();
+      expect(histAnonData.phone).toContain('***');
+
+      // Cross-tenant foreign staff GET /api/queue/customer/:phone filters out tickets from unauthorized salons
+      const histForeignRes = await app.handle(
+        new Request('http://localhost/api/queue/customer/9855500001', {
+          headers: { Authorization: `Bearer ${otherSalonStaffToken}` },
+        })
+      );
+      expect(histForeignRes.status).toBe(200);
+      const histForeignData = await histForeignRes.json();
+      expect(histForeignData.activeTicket).toBeNull();
+      expect(histForeignData.activeTickets).toEqual([]);
+      expect(histForeignData.history).toEqual([]);
+
+      // GET /api/queue/ticket/:ticketId masks PII & omits notes/groomingTags unless owner or authorized salon staff
+      const ticketAnonRes = await app.handle(
+        new Request(`http://localhost/api/queue/ticket/${myTicket.id}`)
+      );
+      expect(ticketAnonRes.status).toBe(200);
+      const ticketAnon = await ticketAnonRes.json();
+      expect(ticketAnon.customerPhone).toContain('***');
+      expect(ticketAnon.notes).toBeUndefined();
+      expect(ticketAnon.groomingTags).toBeUndefined();
+      expect(ticketAnon.isMine).toBe(false);
+
+      const ticketForeignRes = await app.handle(
+        new Request(`http://localhost/api/queue/ticket/${myTicket.id}`, {
+          headers: { Authorization: `Bearer ${otherSalonStaffToken}` },
+        })
+      );
+      const ticketForeign = await ticketForeignRes.json();
+      expect(ticketForeign.customerPhone).toContain('***');
+      expect(ticketForeign.notes).toBeUndefined();
+
+      const ticketOwnerRes = await app.handle(
+        new Request(`http://localhost/api/queue/ticket/${myTicket.id}`, {
+          headers: { Authorization: `Bearer ${cust.token}` },
+        })
+      );
+      const ticketOwner = await ticketOwnerRes.json();
+      expect(ticketOwner.customerPhone).toBe('+919855500001');
+      expect(ticketOwner.notes).toBe('Mid fade with scissor trim');
+      expect(ticketOwner.groomingTags).toEqual(['mid-fade']);
+      expect(ticketOwner.isMine).toBe(true);
+
+      const ticketStaffRes = await app.handle(
+        new Request(`http://localhost/api/queue/ticket/${myTicket.id}`, {
+          headers: { Authorization: `Bearer ${staffToken}` },
+        })
+      );
+      const ticketStaff = await ticketStaffRes.json();
+      expect(ticketStaff.customerPhone).toBe('+919855500001');
+      expect(ticketStaff.notes).toBe('Mid fade with scissor trim');
 
       // Public GET /api/queue/active masks all phones without leaking memoryStore mutation
       const publicRes = await app.handle(new Request('http://localhost/api/queue/active/salon-rural-01'));

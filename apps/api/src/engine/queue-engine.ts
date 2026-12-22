@@ -678,7 +678,11 @@ export const queueEngine = {
   },
 
   // 7. Summon specific ticket directly (Front Desk / Owner trigger)
-  async summonTicket(ticketId: string, stylistId?: string): Promise<QueueTicket | null> {
+  async summonTicket(
+    ticketId: string,
+    stylistId?: string,
+    options?: { skipRecalculate?: boolean }
+  ): Promise<QueueTicket | null> {
     const ticket = await repository.getTicketById(ticketId);
     if (!ticket) return null;
 
@@ -687,7 +691,7 @@ export const queueEngine = {
     const stylist = salon?.stylists.find((s) => s.id === assignedStylistId) || salon?.stylists[0];
 
     // Gracefully soft-bump any other ticket currently summoned for this chair/salon
-    const active = await repository.getActiveTickets(ticket.salonId);
+    const active = await repository.getActiveTickets(ticket.salonId, { skipExpiry: true });
     const previouslySummoned = active.filter(
       (t) =>
         (t.status === 'SUMMONED' || t.status === 'CALLED') &&
@@ -718,7 +722,9 @@ export const queueEngine = {
       });
     }
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+    const activeTickets = options?.skipRecalculate
+      ? await repository.getActiveTickets(ticket.salonId, { skipExpiry: true })
+      : await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
     if (salon) websocketHub.registerAlias(salon.id, salon.slug);
 
     websocketHub.broadcastToSalon(
@@ -1444,7 +1450,9 @@ export const queueEngine = {
               if (!stylistBusy) {
                 const nextCandidate = selectNextTicketCandidate(waitingTickets, targetStylistId);
                 if (nextCandidate) {
-                  autoSummoned = await this.summonTicket(nextCandidate.id, targetStylistId);
+                  autoSummoned = await this.summonTicket(nextCandidate.id, targetStylistId, {
+                    skipRecalculate: Boolean(skipRecalculate),
+                  });
                 }
               }
             }

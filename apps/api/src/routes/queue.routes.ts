@@ -48,6 +48,33 @@ function isAuthorizedSalonStaff(
   return false;
 }
 
+function canCallerViewTicketPii(
+  auth: AuthenticatedUser | null,
+  ticket: { salonId: string; customerId?: string | null; customerPhone?: string | null },
+  salon?: { ownerId?: string | null; organizationId?: string | null } | null
+): boolean {
+  if (!auth) return false;
+  if (isAuthorizedSalonStaff(auth, ticket.salonId, salon)) return true;
+  if (auth.role === 'CUSTOMER' && isCallerTicketOwner(auth, ticket)) return true;
+  return false;
+}
+
+function sanitizeTicketForCaller<T extends QueueTicket & Record<string, any>>(
+  ticket: T,
+  canViewPii: boolean,
+  isMine: boolean
+): T & { isMine: boolean } {
+  if (canViewPii) {
+    return { ...ticket, isMine };
+  }
+  const { notes: _notes, groomingTags: _groomingTags, ...rest } = ticket;
+  return {
+    ...(rest as T),
+    customerPhone: maskPhoneNumber(ticket.customerPhone),
+    isMine: false,
+  };
+}
+
 async function resolveOptionalAuth(headers: any, cookie: any): Promise<AuthenticatedUser | null> {
   const token = extractSessionToken(headers, cookie);
   if (!token) return null;
@@ -370,11 +397,11 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
     if (expiredCount > 0) {
       ticket = (await repository.getTicketById(params.ticketId)) || ticket;
     }
+    const salon = await repository.getSalonById(ticket.salonId).catch(() => null);
     const auth = await resolveOptionalAuth(headers, cookie);
-    return {
-      ...ticket,
-      isMine: isCallerTicketOwner(auth, ticket),
-    };
+    const isMine = isCallerTicketOwner(auth, ticket);
+    const canViewPii = canCallerViewTicketPii(auth, ticket, salon);
+    return sanitizeTicketForCaller(ticket, canViewPii, isMine);
   })
 
   // 5. Barber 1-Tap [CALL NEXT]
@@ -929,7 +956,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 10. Get Customer Tickets, Active Waiting Ticket & Visit History (/me portal)
-  .get('/customer/:phone', async ({ params, headers, cookie: { engine_session }, set }) => {
+  .get('/customer/:phone', async ({ params, headers, cookie, set }) => {
     const rawPhone = decodeURIComponent(params.phone || '').trim();
     const cleanDigits = rawPhone.replace(/[^0-9]/g, '');
 
@@ -938,39 +965,39 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
       return { success: false, message: 'Valid phone number with at least 4 digits required' };
     }
 
-    // Role verification / Session checking
-    const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-    let isAuthenticatedOwner = false;
-    if (token) {
-      const auth = await authService.validateSession(token);
-      if (auth) {
-        if (auth.role === 'CUSTOMER') {
-          const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
-          const queryDigits = cleanDigits;
-          const matches =
-            (userDigits && (userDigits.endsWith(queryDigits.slice(-10)) || queryDigits.endsWith(userDigits.slice(-10)))) ||
-            auth.username === rawPhone;
-          if (!matches) {
-            set.status = 403;
-            return { success: false, message: 'Forbidden: Customers cannot access ticket records belonging to other customers' };
-          }
-          isAuthenticatedOwner = true;
-        } else {
-          // Staff, Owner, Admin have access
-          isAuthenticatedOwner = true;
-        }
+    const auth = await resolveOptionalAuth(headers, cookie);
+    if (auth && auth.role === 'CUSTOMER') {
+      const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
+      const queryDigits = cleanDigits;
+      const matches =
+        (userDigits && (userDigits.endsWith(queryDigits.slice(-10)) || queryDigits.endsWith(userDigits.slice(-10)))) ||
+        auth.username === rawPhone;
+      if (!matches) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Customers cannot access ticket records belonging to other customers' };
       }
     }
 
-    const tickets = await repository.getTicketsByCustomer(rawPhone);
+    const rawTickets = await repository.getTicketsByCustomer(rawPhone);
     const allSalons = await repository.getAllSalons();
+    const isScopedSalonRole = Boolean(auth && ['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role));
 
-    // Map tickets with salon details and stylist names
-    const enrichedTickets = tickets.map((t) => {
+    // Cross-tenant isolation: staff/owners/branch-managers only see tickets belonging to their authorized salons
+    const visibleTickets = isScopedSalonRole
+      ? rawTickets.filter((t) => {
+          const salon = allSalons.find((s) => s.id === t.salonId);
+          return isAuthorizedSalonStaff(auth, t.salonId, salon);
+        })
+      : rawTickets;
+
+    // Map tickets with salon details, stylist names, and caller-scoped PII redaction
+    const enrichedTickets = visibleTickets.map((t) => {
       const salon = allSalons.find((s) => s.id === t.salonId);
       const stylist = salon?.stylists.find((st) => st.id === t.stylistId);
+      const isMine = isCallerTicketOwner(auth, t);
+      const canViewPii = canCallerViewTicketPii(auth, t, salon);
       return {
-        ...t,
+        ...sanitizeTicketForCaller(t, canViewPii, isMine),
         salonName: salon?.name || 'Engine Que Salon',
         salonSlug: salon?.slug || 'salon',
         stylistName: stylist?.name || 'Master Barber',
@@ -996,8 +1023,6 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return {
           ...item,
           positionInQueue: idx >= 0 ? idx + 1 : item.positionInQueue,
-          notes: item.notes ?? null,
-          groomingTags: item.groomingTags ?? [],
         };
       })
     );
@@ -1009,10 +1034,16 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
 
     const completed = enrichedTickets.filter((t) => t.status === 'COMPLETED');
     const totalSpent = completed.reduce((sum, t) => sum + (t.paymentAmount || t.totalPrice || 0), 0);
+    const canViewPhoneSummary = Boolean(
+      auth &&
+        (auth.role === 'SUPER_ADMIN' ||
+          auth.role === 'CUSTOMER' ||
+          (isScopedSalonRole && enrichedTickets.length > 0))
+    );
 
     return {
       success: true,
-      phone: rawPhone,
+      phone: canViewPhoneSummary ? rawPhone : maskPhoneNumber(rawPhone),
       activeTicket: active,
       activeTickets: activeTicketsList,
       history,
