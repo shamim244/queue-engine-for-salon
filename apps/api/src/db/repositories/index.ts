@@ -20,6 +20,7 @@ import {
   syncDemoToMySql,
   toMySqlDatetime,
   toIsoStringSafe,
+  resolveSalonExpiryPolicy,
 } from './store';
 import type { SubscriptionTier, OnboardSalonPayload } from '../../engine/types';
 
@@ -112,6 +113,10 @@ export const repository = {
     ticketId: string,
     params: Parameters<typeof queueRepo.updateTicketDoNotExpire>[1]
   ) => queueRepo.updateTicketDoNotExpire(ticketId, params),
+  syncSalonTicketsExpiry: (
+    salonId: string,
+    computeForTicket: Parameters<typeof queueRepo.syncSalonTicketsExpiry>[1]
+  ) => queueRepo.syncSalonTicketsExpiry(salonId, computeForTicket),
   expireOverdueTicketsInStore: (params?: Parameters<typeof queueRepo.expireOverdueTicketsInStore>[0]) =>
     queueRepo.expireOverdueTicketsInStore(params),
   resetMidnightQueueInStore: (params: Parameters<typeof queueRepo.resetMidnightQueueInStore>[0]) =>
@@ -145,6 +150,7 @@ export const repository = {
   getPlatformSettings: () => analyticsRepo.getPlatformSettings(),
   updatePlatformSettings: (updates: Parameters<typeof analyticsRepo.updatePlatformSettings>[0], actor?: string) =>
     analyticsRepo.updatePlatformSettings(updates, actor),
+  resolveSalonExpiryPolicy,
   getAuditLogs: () => analyticsRepo.getAuditLogs(),
   addAuditLog: (action: string, actor: string, details: string, category?: string) =>
     analyticsRepo.addAuditLog(action, actor, details, category),

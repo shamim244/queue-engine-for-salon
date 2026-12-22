@@ -10,6 +10,9 @@ import { resolvePartner } from './partner.routes';
 import { cacheService } from '../cache/cache.service';
 import { requireAuthRole, extractSessionToken } from '../security/route-auth';
 import { rateLimiter } from '../security/rate-limiter';
+import { queueEngine } from '../engine/queue-engine';
+import { persistPlatformSettingsToMySql } from '../db/repositories/store';
+import { isValidTimeZone, normalizeClosingTime } from '../utils/timezone';
 
 export const adminRoutes = new Elysia({ prefix: '/api/admin' })
   .onBeforeHandle(async ({ request, headers, cookie, set }) => {
@@ -51,8 +54,29 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
         const payload = (body as any).settings
           ? { ...(body as any).settings, ...body }
           : body;
+
+        if (payload.general?.defaultTimezone !== undefined) {
+          const tz = String(payload.general.defaultTimezone).trim();
+          if (!isValidTimeZone(tz)) {
+            set.status = 400;
+            return { success: false, message: `Invalid IANA timezone: "${payload.general.defaultTimezone}"` };
+          }
+          payload.general = { ...payload.general, defaultTimezone: tz };
+        }
+
+        if (payload.engine?.defaultClosingTime !== undefined) {
+          payload.engine = {
+            ...payload.engine,
+            defaultClosingTime: normalizeClosingTime(payload.engine.defaultClosingTime),
+          };
+        }
+
         const updated = repository.updatePlatformSettings(payload);
+        await persistPlatformSettingsToMySql(updated).catch(() => {});
         await cacheService.del('landing_page_config');
+        await repository.invalidateSalonCache();
+        await queueEngine.syncInheritingSalonsExpiryPolicy();
+
         return {
           success: true,
           settings: updated,
@@ -90,6 +114,8 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
             watchdogTimeoutSeconds: t.Optional(t.Number()),
             autoSummonThresholdSeconds: t.Optional(t.Number()),
             ticketRetentionHours: t.Optional(t.Number()),
+            defaultQueueAutoExpireEnabled: t.Optional(t.Boolean()),
+            defaultClosingTime: t.Optional(t.String({ maxLength: 10 })),
           })
         ),
         gateway: t.Optional(

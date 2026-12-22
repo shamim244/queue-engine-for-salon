@@ -1,6 +1,12 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { PlatformSettings, AuditLog, MaintenanceMode } from '../../engine/types';
-import { memoryStore, toIsoStringSafe, toMySqlDatetime, defaultPlatformSettings } from './store';
+import {
+  memoryStore,
+  toIsoStringSafe,
+  toMySqlDatetime,
+  resolveSalonExpiryPolicy,
+  updatePlatformSettings as applyPlatformSettingsUpdate,
+} from './store';
 import { websocketHub } from '../../websocket/hub';
 import { queueRepo } from './queue.repo';
 import { salonRepo } from './salon.repo';
@@ -11,7 +17,7 @@ export const analyticsRepo = {
   async getSalonMetrics(salonId: string) {
     const activeTickets = await queueRepo.getActiveTickets(salonId);
     const salon = await salonRepo.getSalonById(salonId);
-    const tz = salon?.timezone || DEFAULT_TIMEZONE;
+    const tz = resolveSalonExpiryPolicy(salon).timezone;
     const todayRange = getIstDayUtcRange(undefined, tz);
     let totalServedToday = 0;
     let totalRevenueToday = 0;
@@ -70,7 +76,7 @@ export const analyticsRepo = {
     const dailyTrendsMap: Record<string, { date: string; served: number; revenue: number; cash: number; online: number }> = {};
 
     const salon = await salonRepo.getSalonById(salonId);
-    const tz = salon?.timezone || DEFAULT_TIMEZONE;
+    const tz = resolveSalonExpiryPolicy(salon).timezone;
     const targetDate = options?.date;
     const todayIst = getSalonBusinessDate(tz);
 
@@ -253,7 +259,7 @@ export const analyticsRepo = {
   },
 
   async getTotalTicketsToday(): Promise<number> {
-    const todayRange = getIstDayUtcRange(undefined, DEFAULT_TIMEZONE);
+    const todayRange = getIstDayUtcRange(undefined, resolveSalonExpiryPolicy(null).timezone);
     if (isMySqlConnected) {
       const db = getDb();
       const [rows]: any = await db.query(
@@ -300,37 +306,14 @@ export const analyticsRepo = {
   },
 
   updatePlatformSettings(updates: Partial<PlatformSettings>, actor: string = 'superadmin'): PlatformSettings {
-    if (updates.general) {
-      memoryStore.settings.general = { ...memoryStore.settings.general, ...updates.general };
-    }
-    if (updates.appearance) {
-      memoryStore.settings.appearance = { ...memoryStore.settings.appearance, ...updates.appearance };
-    }
-    if (updates.engine) {
-      memoryStore.settings.engine = { ...memoryStore.settings.engine, ...updates.engine };
-    }
-    if (updates.gateway) {
-      memoryStore.settings.gateway = { ...memoryStore.settings.gateway, ...updates.gateway };
-    }
-    if (updates.b2bReferral) {
-      memoryStore.settings.b2bReferral = {
-        ...(memoryStore.settings.b2bReferral || { commissionPercent: 30, refereeDiscountPercent: 20, enabled: true }),
-        ...updates.b2bReferral,
-      };
-    }
-    if (updates.landingPageConfig) {
-      memoryStore.settings.landingPageConfig = {
-        ...(memoryStore.settings.landingPageConfig || defaultPlatformSettings.landingPageConfig!),
-        ...updates.landingPageConfig,
-      };
-    }
+    const updated = applyPlatformSettingsUpdate(updates);
     this.addAuditLog(
       'SETTINGS_UPDATED',
       actor,
       `Platform settings updated: ${Object.keys(updates).join(', ')}`,
       'CONFIG'
     );
-    return JSON.parse(JSON.stringify(memoryStore.settings));
+    return updated;
   },
 
   getAuditLogs(): AuditLog[] {

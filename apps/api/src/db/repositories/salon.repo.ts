@@ -1,9 +1,29 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { Salon, Organization, OnboardSalonPayload } from '../../engine/types';
-import { memoryStore, salonCache, CACHE_TTL_MS, invalidateSalonCache } from './store';
+import {
+  memoryStore,
+  salonCache,
+  CACHE_TTL_MS,
+  invalidateSalonCache,
+  resolveSalonExpiryPolicy,
+} from './store';
 import { cacheService } from '../../cache/cache.service';
 import { organizationRepo } from './organization.repo';
-import { DEFAULT_TIMEZONE, DEFAULT_CLOSING_TIME } from '../../utils/timezone';
+import {
+  DEFAULT_TIMEZONE,
+  DEFAULT_CLOSING_TIME,
+  isValidTimeZone,
+  normalizeClosingTime,
+} from '../../utils/timezone';
+
+function hydrateSalonExpiry(salon: Salon): Salon {
+  if (!salon.timezone) salon.timezone = DEFAULT_TIMEZONE;
+  if (!salon.closingTime) salon.closingTime = DEFAULT_CLOSING_TIME;
+  if (salon.autoExpireEnabled === undefined) salon.autoExpireEnabled = true;
+  if (salon.expiryOverrideEnabled === undefined) salon.expiryOverrideEnabled = false;
+  salon.effectiveExpiryPolicy = resolveSalonExpiryPolicy(salon);
+  return salon;
+}
 
 function registerSalonWsAlias(id: string, slug: string) {
   if (!id || !slug) return;
@@ -23,7 +43,7 @@ export const salonRepo = {
 
   async getSalonBySlug(slug: string, options?: { skipCache?: boolean }): Promise<Salon | null> {
     const cacheKey = `salon:catalog:${slug}`;
-    return cacheService.getOrSet(
+    const result = await cacheService.getOrSet(
       cacheKey,
       async () => {
         let salon: Salon | null = null;
@@ -73,6 +93,7 @@ export const salonRepo = {
             timezone: salonRow.timezone || DEFAULT_TIMEZONE,
             closingTime: salonRow.closing_time || DEFAULT_CLOSING_TIME,
             autoExpireEnabled: salonRow.auto_expire_enabled !== undefined && salonRow.auto_expire_enabled !== null ? Boolean(salonRow.auto_expire_enabled) : true,
+            expiryOverrideEnabled: salonRow.expiry_override_enabled !== undefined && salonRow.expiry_override_enabled !== null ? Boolean(salonRow.expiry_override_enabled) : false,
             createdAt: salonRow.created_at,
             stylists: stylistRows.map((r: any) => ({
               id: r.id,
@@ -99,9 +120,7 @@ export const salonRepo = {
         }
 
         if (salon) {
-          if (!salon.timezone) salon.timezone = DEFAULT_TIMEZONE;
-          if (!salon.closingTime) salon.closingTime = DEFAULT_CLOSING_TIME;
-          if (salon.autoExpireEnabled === undefined) salon.autoExpireEnabled = true;
+          hydrateSalonExpiry(salon);
           registerSalonWsAlias(salon.id, salon.slug);
           const cloned = JSON.parse(JSON.stringify(salon));
           salonCache.set(salon.slug, { salon: cloned, cachedAt: Date.now() });
@@ -117,11 +136,12 @@ export const salonRepo = {
       60,
       { skipCache: options?.skipCache }
     );
+    return result ? hydrateSalonExpiry(result) : null;
   },
 
   async getAllSalons(): Promise<Salon[]> {
     if (isMySqlConnected) {
-      return await cacheService.getOrSet(
+      const salons = await cacheService.getOrSet(
         'salons:all',
         async () => {
           const db = getDb();
@@ -133,9 +153,10 @@ export const salonRepo = {
         },
         30
       );
+      return salons.map((s) => hydrateSalonExpiry(s));
     }
     const unique = new Set(memoryStore.salons.values());
-    return Array.from(unique);
+    return Array.from(unique).map((s) => hydrateSalonExpiry(s));
   },
 
   async createSalon(params: {
@@ -151,9 +172,16 @@ export const salonRepo = {
     timezone?: string;
     closingTime?: string;
     autoExpireEnabled?: boolean;
+    expiryOverrideEnabled?: boolean;
     stylists?: { name: string; phone?: string; avgDurationMinutes?: number }[];
     services?: { name: string; basePrice: number; estimatedDurationMinutes: number; isAddOn?: boolean; icon?: string }[];
   }): Promise<Salon> {
+    if (params.timezone !== undefined && !isValidTimeZone(params.timezone)) {
+      throw new Error(`Invalid IANA timezone: "${params.timezone}"`);
+    }
+    const normalizedClosingTime =
+      params.closingTime !== undefined ? normalizeClosingTime(params.closingTime) : DEFAULT_CLOSING_TIME;
+    const normalizedTimezone = params.timezone !== undefined ? params.timezone.trim() : DEFAULT_TIMEZONE;
     if (params.organizationId) {
       const quota = await organizationRepo.checkOrganizationBranchQuota(params.organizationId, () => this.getAllSalons());
       if (!quota.allowed) {
@@ -182,13 +210,15 @@ export const salonRepo = {
       currency: params.currency || 'INR',
       address: params.address,
       upiPaymentId: params.upiPaymentId,
-      timezone: params.timezone || DEFAULT_TIMEZONE,
-      closingTime: params.closingTime || DEFAULT_CLOSING_TIME,
+      timezone: normalizedTimezone,
+      closingTime: normalizedClosingTime,
       autoExpireEnabled: params.autoExpireEnabled !== undefined ? Boolean(params.autoExpireEnabled) : true,
+      expiryOverrideEnabled: params.expiryOverrideEnabled !== undefined ? Boolean(params.expiryOverrideEnabled) : false,
       createdAt: new Date(),
       stylists: [],
       services: [],
     };
+    hydrateSalonExpiry(newSalon);
 
     // Default stylist if none provided
     const stylistInputs = params.stylists && params.stylists.length > 0
@@ -241,8 +271,8 @@ export const salonRepo = {
     if (isMySqlConnected) {
       const db = getDb();
       await db.query(
-        `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id, timezone, closing_time, auto_expire_enabled)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id, timezone, closing_time, auto_expire_enabled, expiry_override_enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           newSalon.id,
           newSalon.organizationId || null,
@@ -257,6 +287,7 @@ export const salonRepo = {
           newSalon.timezone || DEFAULT_TIMEZONE,
           newSalon.closingTime || DEFAULT_CLOSING_TIME,
           newSalon.autoExpireEnabled !== false,
+          Boolean(newSalon.expiryOverrideEnabled),
         ]
       );
 
@@ -332,6 +363,7 @@ export const salonRepo = {
     timezone?: string;
     closingTime?: string;
     autoExpireEnabled?: boolean;
+    expiryOverrideEnabled?: boolean;
   }): Promise<Salon | null> {
     const salon = (await this.getSalonById(salonId, { skipCache: true })) || (await this.getAllSalons()).find((s) => s.id === salonId || s.slug === salonId);
     if (!salon) return null;
@@ -366,9 +398,19 @@ export const salonRepo = {
     if (updates.loyaltyReferrerBonus !== undefined) salon.loyaltyReferrerBonus = Number(updates.loyaltyReferrerBonus);
     if (updates.loyaltyRefereeDiscount !== undefined) salon.loyaltyRefereeDiscount = Number(updates.loyaltyRefereeDiscount);
     if (updates.loyaltyRewardDescription !== undefined) salon.loyaltyRewardDescription = updates.loyaltyRewardDescription.trim();
-    if (updates.timezone !== undefined) salon.timezone = updates.timezone.trim() || DEFAULT_TIMEZONE;
-    if (updates.closingTime !== undefined) salon.closingTime = updates.closingTime.trim() || DEFAULT_CLOSING_TIME;
+    if (updates.timezone !== undefined) {
+      const tz = updates.timezone.trim();
+      if (!isValidTimeZone(tz)) {
+        throw new Error(`Invalid IANA timezone: "${updates.timezone}"`);
+      }
+      salon.timezone = tz;
+    }
+    if (updates.closingTime !== undefined) {
+      salon.closingTime = normalizeClosingTime(updates.closingTime);
+    }
     if (updates.autoExpireEnabled !== undefined) salon.autoExpireEnabled = Boolean(updates.autoExpireEnabled);
+    if (updates.expiryOverrideEnabled !== undefined) salon.expiryOverrideEnabled = Boolean(updates.expiryOverrideEnabled);
+    hydrateSalonExpiry(salon);
 
     memoryStore.salons.set(salon.id, salon);
     memoryStore.salons.set(salon.slug, salon);
@@ -383,7 +425,7 @@ export const salonRepo = {
              wifi_ssid = ?, wifi_password = ?, enable_lounge_wifi = ?, enable_screen_wake_lock = ?,
              loyalty_enabled = ?, loyalty_stamp_goal = ?, loyalty_referrer_bonus = ?, loyalty_referee_discount = ?, loyalty_reward_description = ?,
              loyalty_reward_service_id = ?, loyalty_reward_service_name = ?, loyalty_cooldown_hours = ?, loyalty_voucher_validity_days = ?,
-             timezone = ?, closing_time = ?, auto_expire_enabled = ?
+             timezone = ?, closing_time = ?, auto_expire_enabled = ?, expiry_override_enabled = ?
          WHERE id = ?`,
         [
           salon.name,
@@ -417,6 +459,7 @@ export const salonRepo = {
           salon.timezone || DEFAULT_TIMEZONE,
           salon.closingTime || DEFAULT_CLOSING_TIME,
           salon.autoExpireEnabled !== false ? 1 : 0,
+          salon.expiryOverrideEnabled ? 1 : 0,
           salon.id,
         ]
       );
@@ -631,7 +674,7 @@ export const salonRepo = {
 
     return {
       success: true,
-      salon,
+      salon: hydrateSalonExpiry(salon),
       organization: org,
       ownerUser: ownerUser ? {
         id: ownerUser.id,

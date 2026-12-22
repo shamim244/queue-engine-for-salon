@@ -10,9 +10,8 @@ import { cacheService } from '../cache/cache.service';
 import { TERMINAL_QUEUE_STATUSES } from '../db/repositories/queue.repo';
 import { parseAndValidateMobile } from '../security/phone-validator';
 import {
-  DEFAULT_CLOSING_TIME,
-  DEFAULT_TIMEZONE,
   computeTicketExpiryUtc,
+  getEffectiveBusinessDate,
   getSalonBusinessDate,
   getSalonNow,
 } from '../utils/timezone';
@@ -217,21 +216,25 @@ export const queueEngine = {
     }
 
     const now = new Date();
-    const salonTimezone = salon.timezone || DEFAULT_TIMEZONE;
-    const salonClosingTime = salon.closingTime || DEFAULT_CLOSING_TIME;
-    const salonDate = params.salonDate || getSalonBusinessDate(salonTimezone, now);
+    const policy = repository.resolveSalonExpiryPolicy(salon);
+    const salonDate =
+      params.salonDate ||
+      getEffectiveBusinessDate({
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
+        now,
+      });
     const expiresAt = params.doNotExpire
       ? null
       : params.expiresAt !== undefined
         ? params.expiresAt
-        : salon.autoExpireEnabled === false
-          ? null
-          : computeTicketExpiryUtc({
-              timezone: salonTimezone,
-              closingTime: salonClosingTime,
-              now,
-              businessDate: salonDate,
-            });
+        : computeTicketExpiryUtc({
+            timezone: policy.timezone,
+            closingTime: policy.closingTime,
+            now,
+            businessDate: salonDate,
+            autoExpireEnabled: policy.autoExpireEnabled,
+          });
 
     const ticketNumber = await repository.getNextTicketNumber(salon.id, salonDate);
     const ticketId = 'tkt-' + Math.random().toString(36).substring(2, 9);
@@ -1195,22 +1198,35 @@ export const queueEngine = {
 
     const salon = await repository.getSalonById(ticket.salonId);
     const now = new Date();
-    const tz = salon?.timezone || DEFAULT_TIMEZONE;
-    const closingTime = salon?.closingTime || DEFAULT_CLOSING_TIME;
+    const policy = repository.resolveSalonExpiryPolicy(salon);
 
-    let nextExpiresAt = ticket.expiresAt ?? null;
+    let nextExpiresAt: string | null | undefined = undefined;
     let nextSalonDate = ticket.salonDate ?? null;
 
     if (!params.doNotExpire) {
-      const existingExpMs = nextExpiresAt ? Date.parse(nextExpiresAt) : NaN;
-      if (isNaN(existingExpMs) || existingExpMs <= now.getTime()) {
-        // Past-due carry-over ticket unlocked mid-shift stays alive until end of current IST day
-        nextSalonDate = getSalonBusinessDate(tz, now);
+      const existingExpMs = ticket.expiresAt ? Date.parse(ticket.expiresAt) : NaN;
+      if (!policy.autoExpireEnabled) {
+        nextExpiresAt = null;
+        nextSalonDate =
+          nextSalonDate ||
+          getEffectiveBusinessDate({
+            timezone: policy.timezone,
+            closingTime: policy.closingTime,
+            now,
+          });
+      } else if (isNaN(existingExpMs) || existingExpMs <= now.getTime()) {
+        // Past-due carry-over ticket unlocked mid-shift stays alive until end of current shift
+        nextSalonDate = getEffectiveBusinessDate({
+          timezone: policy.timezone,
+          closingTime: policy.closingTime,
+          now,
+        });
         nextExpiresAt = computeTicketExpiryUtc({
-          timezone: tz,
-          closingTime,
+          timezone: policy.timezone,
+          closingTime: policy.closingTime,
           now,
           businessDate: nextSalonDate,
+          autoExpireEnabled: policy.autoExpireEnabled,
         });
       }
     }
@@ -1266,13 +1282,19 @@ export const queueEngine = {
       throw new Error('Salon not found');
     }
 
-    const tz = salon.timezone || DEFAULT_TIMEZONE;
-    const closingTime = salon.closingTime || DEFAULT_CLOSING_TIME;
-    const businessDate = appt.scheduledDate || getSalonBusinessDate(tz);
-    const expiresAt =
-      salon.autoExpireEnabled === false
-        ? null
-        : computeTicketExpiryUtc({ timezone: tz, closingTime, businessDate });
+    const policy = repository.resolveSalonExpiryPolicy(salon);
+    const businessDate =
+      appt.scheduledDate ||
+      getEffectiveBusinessDate({
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
+      });
+    const expiresAt = computeTicketExpiryUtc({
+      timezone: policy.timezone,
+      closingTime: policy.closingTime,
+      businessDate,
+      autoExpireEnabled: policy.autoExpireEnabled,
+    });
 
     const ticket = await this.checkIn({
       salonSlug: salon.slug,
@@ -1290,6 +1312,84 @@ export const queueEngine = {
 
     await repository.updateAppointment(appt.id, { linkedTicketId: ticket.id });
     return ticket;
+  },
+
+  // 8.97 Sync active non-exempt walk-in tickets after salon/platform expiry policy update
+  async syncSalonTicketsExpiryPolicy(salonId: string): Promise<{ updatedCount: number }> {
+    const salon = await repository.getSalonById(salonId, { skipCache: true });
+    if (!salon) return { updatedCount: 0 };
+
+    const policy = repository.resolveSalonExpiryPolicy(salon);
+    const now = new Date();
+
+    const { updatedCount } = await repository.syncSalonTicketsExpiry(salon.id, (ticket) => {
+      const checkInDate = ticket.checkInTime ? new Date(ticket.checkInTime) : now;
+      const validCheckIn = isNaN(checkInDate.getTime()) ? now : checkInDate;
+
+      if ((ticket.carryOverCount || 0) > 0 && ticket.salonDate) {
+        return {
+          salonDate: ticket.salonDate,
+          expiresAt: computeTicketExpiryUtc({
+            timezone: policy.timezone,
+            closingTime: policy.closingTime,
+            now,
+            businessDate: ticket.salonDate,
+            autoExpireEnabled: policy.autoExpireEnabled,
+          }),
+        };
+      }
+
+      const nextSalonDate = getEffectiveBusinessDate({
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
+        now: validCheckIn,
+      });
+      const nextExpiresAt = computeTicketExpiryUtc({
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
+        now: validCheckIn,
+        businessDate: nextSalonDate,
+        autoExpireEnabled: policy.autoExpireEnabled,
+      });
+      return {
+        salonDate: nextSalonDate,
+        expiresAt: nextExpiresAt,
+      };
+    });
+
+    await cacheService.del(`queue:expiry_sweep:${salon.id}`).catch(() => {});
+    const activeTickets = await repository.getActiveTickets(salon.id, { skipExpiry: true });
+    websocketHub.registerAlias(salon.id, salon.slug);
+    websocketHub.broadcastToSalon(
+      salon.id,
+      {
+        type: 'QUEUE_UPDATED',
+        salonId: salon.id,
+        tickets: activeTickets,
+        activeQueueCount: activeTickets.length,
+        timestamp: now.toISOString(),
+      },
+      salon.slug
+    );
+
+    return { updatedCount };
+  },
+
+  async syncInheritingSalonsExpiryPolicy(): Promise<{
+    salonCount: number;
+    updatedActiveTicketsCount: number;
+  }> {
+    const salons = await repository.getAllSalons();
+    const inheriting = salons.filter((s) => !s.expiryOverrideEnabled);
+    let updatedActiveTicketsCount = 0;
+    for (const s of inheriting) {
+      const res = await this.syncSalonTicketsExpiryPolicy(s.id);
+      updatedActiveTicketsCount += res.updatedCount;
+    }
+    return {
+      salonCount: inheriting.length,
+      updatedActiveTicketsCount,
+    };
   },
 
   // 9. Recalculate dynamic wait times for all active tickets (coalesced & micro-batched per salon)
@@ -1356,7 +1456,7 @@ export const queueEngine = {
 
     // Fetch confirmed, checked-in, and in-chair appointments for today (salon TZ) to interleave into wait times
     const now = new Date();
-    const tz = salon.timezone || DEFAULT_TIMEZONE;
+    const tz = repository.resolveSalonExpiryPolicy(salon).timezone;
     const today = getSalonBusinessDate(tz, now);
 
     let appointments: Appointment[] = [];
@@ -1401,7 +1501,7 @@ export const queueEngine = {
     autoSummonedTicket: QueueTicket | null;
   }> {
     const salonForTz = await repository.getSalonById(salonId);
-    const tz = salonForTz?.timezone || DEFAULT_TIMEZONE;
+    const tz = repository.resolveSalonExpiryPolicy(salonForTz).timezone;
     const now = testCurrentTime || new Date();
     const salonNow = getSalonNow(tz, now);
     const today = salonNow.dateStr;

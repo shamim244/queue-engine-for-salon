@@ -1,6 +1,38 @@
 import { Elysia, t } from 'elysia';
 import { repository } from '../db/repository';
 import { uniquenessService } from '../security/uniqueness.service';
+import { queueEngine } from '../engine/queue-engine';
+import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+import {
+  DEFAULT_CLOSING_TIME,
+  DEFAULT_TIMEZONE,
+  isNightShiftCutoff,
+  isValidTimeZone,
+  normalizeClosingTime,
+  resolveValidTimeZone,
+} from '../utils/timezone';
+import type { Salon } from '../engine/types';
+
+function buildSalonExpiryPolicyResponse(salon: Salon) {
+  const settings = repository.getPlatformSettings();
+  const effectivePolicy = repository.resolveSalonExpiryPolicy(salon, settings);
+  const platformClosingTime = normalizeClosingTime(
+    settings.engine?.defaultClosingTime || DEFAULT_CLOSING_TIME
+  );
+  const platformDefaults = {
+    timezone: resolveValidTimeZone(settings.general?.defaultTimezone || DEFAULT_TIMEZONE),
+    closingTime: platformClosingTime,
+    autoExpireEnabled: settings.engine?.defaultQueueAutoExpireEnabled !== false,
+    isNightShiftCutoff: isNightShiftCutoff(platformClosingTime),
+  };
+  const salonOverride = {
+    expiryOverrideEnabled: Boolean(salon.expiryOverrideEnabled),
+    timezone: salon.timezone || DEFAULT_TIMEZONE,
+    closingTime: salon.closingTime || DEFAULT_CLOSING_TIME,
+    autoExpireEnabled: salon.autoExpireEnabled !== false,
+  };
+  return { effectivePolicy, platformDefaults, salonOverride };
+}
 
 export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   .get('/', async () => {
@@ -200,6 +232,101 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
     };
   })
 
+  // 1.5 Get Effective Queue Expiry Policy (Platform Default vs Salon Owner Override)
+  .get('/:id/expiry-policy', async ({ params, set }) => {
+    const salon =
+      (await repository.getSalonBySlug(params.id, { skipCache: true })) ||
+      (await repository.getAllSalons()).find((s) => s.id === params.id || s.slug === params.id);
+    if (!salon) {
+      set.status = 404;
+      return { success: false, message: 'Salon not found' };
+    }
+    const { effectivePolicy, platformDefaults, salonOverride } = buildSalonExpiryPolicyResponse(salon);
+    return {
+      success: true,
+      effectivePolicy,
+      platformDefaults,
+      salonOverride,
+    };
+  })
+
+  // 1.6 Update Salon Expiry Policy Override (Strictly RBAC + Tenant Isolated)
+  .patch(
+    '/:id/expiry-policy',
+    async ({ params, body, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
+      try {
+        const existingSalon =
+          (await repository.getSalonBySlug(params.id, { skipCache: true })) ||
+          (await repository.getAllSalons()).find((s) => s.id === params.id || s.slug === params.id);
+        if (!existingSalon) {
+          set.status = 404;
+          return { success: false, message: 'Salon not found' };
+        }
+
+        if (!isAuthorizedSalonStaff(guard.user, existingSalon.id, existingSalon)) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+        }
+
+        if (body.timezone !== undefined && !isValidTimeZone(body.timezone)) {
+          set.status = 400;
+          return { success: false, message: `Invalid IANA timezone: "${body.timezone}"` };
+        }
+
+        const normalizedClosingTime =
+          body.closingTime !== undefined ? normalizeClosingTime(body.closingTime) : undefined;
+
+        const updatedSalon = await repository.updateSalon(existingSalon.id, {
+          expiryOverrideEnabled: body.expiryOverrideEnabled,
+          ...(body.timezone !== undefined ? { timezone: body.timezone.trim() } : {}),
+          ...(normalizedClosingTime !== undefined ? { closingTime: normalizedClosingTime } : {}),
+          ...(body.autoExpireEnabled !== undefined ? { autoExpireEnabled: body.autoExpireEnabled } : {}),
+        });
+
+        if (!updatedSalon) {
+          set.status = 404;
+          return { success: false, message: 'Salon not found' };
+        }
+
+        const syncResult = await queueEngine.syncSalonTicketsExpiryPolicy(updatedSalon.id);
+        const { effectivePolicy, platformDefaults } = buildSalonExpiryPolicyResponse(updatedSalon);
+
+        repository.addAuditLog(
+          'SALON_EXPIRY_POLICY_UPDATED',
+          guard.user.username,
+          `Updated expiry policy for salon '${updatedSalon.slug}' (override=${Boolean(updatedSalon.expiryOverrideEnabled)}, source=${effectivePolicy.source}, closingTime=${effectivePolicy.closingTime}, tz=${effectivePolicy.timezone})`,
+          'CONFIG'
+        );
+
+        return {
+          success: true,
+          salon: updatedSalon,
+          effectivePolicy,
+          platformDefaults,
+          updatedActiveTicketsCount: syncResult.updatedCount,
+        };
+      } catch (err: any) {
+        set.status = 400;
+        return { success: false, message: err.message || 'Failed to update salon expiry policy' };
+      }
+    },
+    {
+      body: t.Object({
+        expiryOverrideEnabled: t.Boolean(),
+        timezone: t.Optional(t.String({ maxLength: 64 })),
+        closingTime: t.Optional(t.String({ maxLength: 10 })),
+        autoExpireEnabled: t.Optional(t.Boolean()),
+      }),
+    }
+  )
+
   // 2. Get Salon by Slug or ID
   .get('/:id', async ({ params, set }) => {
     const salon = (await repository.getSalonBySlug(params.id)) ||
@@ -231,10 +358,26 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   // 3.1 Update Salon Details (Admin / Owner)
   .patch('/:id', async ({ params, body, set }) => {
     try {
-      const salon = await repository.updateSalon(params.id, body as any);
+      const b = body as any;
+      if (b.timezone !== undefined && !isValidTimeZone(b.timezone)) {
+        set.status = 400;
+        return { success: false, message: `Invalid IANA timezone: "${b.timezone}"` };
+      }
+      if (b.closingTime !== undefined) {
+        b.closingTime = normalizeClosingTime(b.closingTime);
+      }
+      const salon = await repository.updateSalon(params.id, b);
       if (!salon) {
         set.status = 404;
         return { success: false, message: 'Salon not found' };
+      }
+      if (
+        b.expiryOverrideEnabled !== undefined ||
+        b.timezone !== undefined ||
+        b.closingTime !== undefined ||
+        b.autoExpireEnabled !== undefined
+      ) {
+        await queueEngine.syncSalonTicketsExpiryPolicy(salon.id);
       }
       return { success: true, salon };
     } catch (err: any) {
@@ -272,6 +415,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
       timezone: t.Optional(t.String({ maxLength: 64 })),
       closingTime: t.Optional(t.String({ maxLength: 10 })),
       autoExpireEnabled: t.Optional(t.Boolean()),
+      expiryOverrideEnabled: t.Optional(t.Boolean()),
     })
   })
 

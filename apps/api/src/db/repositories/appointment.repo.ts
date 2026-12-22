@@ -6,7 +6,7 @@ import type {
   PayoutStatus,
   AppointmentBookingPolicy,
 } from '../../engine/types';
-import { memoryStore, toMySqlDatetime, toIsoStringSafe, defaultPaymentGatewaySettings } from './store';
+import { memoryStore, toMySqlDatetime, toIsoStringSafe, defaultPaymentGatewaySettings, resolveSalonExpiryPolicy } from './store';
 import { salonRepo } from './salon.repo';
 import { parseSalonDateTimeToUtc } from '../../utils/timezone';
 
@@ -423,7 +423,7 @@ export const appointmentRepo = {
     const scheduledDateTime = parseSalonDateTimeToUtc(
       existing.scheduledDate,
       existing.slotStartTime,
-      salon?.timezone
+      resolveSalonExpiryPolicy(salon).timezone
     );
     const nowMs = Date.now();
     const slotMs = scheduledDateTime.getTime();

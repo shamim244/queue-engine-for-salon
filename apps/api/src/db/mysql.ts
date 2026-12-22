@@ -57,6 +57,8 @@ export async function initDatabase(options: { skipAutoMigrate?: boolean } = {}):
     }
 
     isMySqlConnected = true;
+    const { loadPlatformSettingsFromMySql } = await import('./repositories/store');
+    await loadPlatformSettingsFromMySql();
     console.log(`[MySQL 8.0] Successfully connected to '${config.db.database}' at ${config.db.host}:${config.db.port}`);
     return true;
   } catch (err: any) {

@@ -30,7 +30,7 @@ export const appointmentRoutes = new Elysia()
       return { success: false, error: 'Salon not found' };
     }
 
-    const salonNow = getSalonNow(salon.timezone || DEFAULT_TIMEZONE);
+    const salonNow = getSalonNow(repository.resolveSalonExpiryPolicy(salon).timezone);
     const todayStr = salonNow.dateStr;
     const nowMinutes = salonNow.minutesOfDay;
     const date = (query.date as string) || todayStr;
@@ -840,7 +840,7 @@ export const appointmentRoutes = new Elysia()
       const slotDateTime = parseSalonDateTimeToUtc(
         appt.scheduledDate,
         appt.slotStartTime,
-        salon?.timezone || DEFAULT_TIMEZONE
+        repository.resolveSalonExpiryPolicy(salon).timezone
       );
       const hoursUntil = (slotDateTime.getTime() - Date.now()) / (1000 * 60 * 60);
 

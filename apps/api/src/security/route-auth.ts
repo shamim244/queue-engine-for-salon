@@ -47,3 +47,21 @@ export async function requireAuthRole(
 
   return { ok: true, user };
 }
+
+/**
+ * Verifies whether an authenticated staff/owner/manager user belongs to the target salon or its organization.
+ */
+export function isAuthorizedSalonStaff(
+  auth: AuthenticatedUser | null,
+  salonId: string,
+  salon?: { ownerId?: string | null; organizationId?: string | null } | null
+): boolean {
+  if (!auth) return false;
+  if (auth.role === 'SUPER_ADMIN') return true;
+  if (!['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role)) return false;
+  if (auth.salonId && auth.salonId === salonId) return true;
+  if (salon?.ownerId && salon.ownerId === auth.id) return true;
+  if (Array.isArray(auth.branches) && auth.branches.some((b) => b.id === salonId)) return true;
+  if (auth.organizationId && salon?.organizationId && auth.organizationId === salon.organizationId) return true;
+  return false;
+}

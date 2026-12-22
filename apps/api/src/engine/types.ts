@@ -426,6 +426,14 @@ export interface AppointmentBookingPolicy {
   isCustomized?: boolean; // true if salon owner customized, false if inheriting platform default
 }
 
+export interface SalonExpiryPolicy {
+  autoExpireEnabled: boolean;
+  closingTime: string;
+  timezone: string;
+  source: 'PLATFORM_DEFAULT' | 'SALON_OVERRIDE';
+  isNightShiftCutoff: boolean;
+}
+
 export interface Salon {
   id: string;
   organizationId?: string | null;
@@ -463,6 +471,8 @@ export interface Salon {
   timezone?: string;
   closingTime?: string;
   autoExpireEnabled?: boolean;
+  expiryOverrideEnabled?: boolean;
+  effectiveExpiryPolicy?: SalonExpiryPolicy;
   appointmentPolicy?: AppointmentBookingPolicy;
   services: ServiceDefinition[];
   stylists: Stylist[];
@@ -512,6 +522,7 @@ export interface QueueTicket {
   doNotExpireReason?: string | null;
   carryOverCount?: number;
   salonDate?: string | null;
+  salonTimezone?: string;
   appointmentId?: string | null;
   isMine?: boolean;
 }
@@ -568,6 +579,8 @@ export interface PlatformSettings {
     watchdogTimeoutSeconds: number;
     autoSummonThresholdSeconds: number;
     ticketRetentionHours: number;
+    defaultQueueAutoExpireEnabled: boolean;
+    defaultClosingTime: string;
   };
   gateway: {
     provider: string;

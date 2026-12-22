@@ -1,7 +1,17 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import { cacheService } from '../../cache/cache.service';
+import {
+  DEFAULT_CLOSING_TIME,
+  DEFAULT_TIMEZONE,
+  isNightShiftCutoff,
+  isValidTimeZone,
+  normalizeClosingTime,
+  resolveValidTimeZone,
+  safeNormalizeClosingTime,
+} from '../../utils/timezone';
 import type {
   Salon,
+  SalonExpiryPolicy,
   Stylist,
   ServiceDefinition,
   QueueTicket,
@@ -55,6 +65,8 @@ export const defaultPlatformSettings: PlatformSettings = {
     watchdogTimeoutSeconds: 3,
     autoSummonThresholdSeconds: 180,
     ticketRetentionHours: 24,
+    defaultQueueAutoExpireEnabled: true,
+    defaultClosingTime: DEFAULT_CLOSING_TIME,
   },
   gateway: {
     provider: 'SIMULATOR',
@@ -335,6 +347,171 @@ export async function invalidateSalonCache(salonIdOrSlug?: string): Promise<void
   await Promise.allSettled(promises);
 }
 
+export function resolveSalonExpiryPolicy(
+  salon?: Partial<Salon> | null,
+  settings?: Partial<PlatformSettings> | null
+): SalonExpiryPolicy {
+  const activeSettings = settings || memoryStore.settings || defaultPlatformSettings;
+  const platformTimezone = resolveValidTimeZone(
+    activeSettings.general?.defaultTimezone || defaultPlatformSettings.general.defaultTimezone
+  );
+  const platformClosingTime = safeNormalizeClosingTime(
+    activeSettings.engine?.defaultClosingTime,
+    defaultPlatformSettings.engine.defaultClosingTime
+  );
+  const platformAutoExpireEnabled =
+    activeSettings.engine?.defaultQueueAutoExpireEnabled !== undefined
+      ? Boolean(activeSettings.engine.defaultQueueAutoExpireEnabled)
+      : defaultPlatformSettings.engine.defaultQueueAutoExpireEnabled;
+
+  if (salon?.expiryOverrideEnabled) {
+    const timezone =
+      salon.timezone && isValidTimeZone(salon.timezone)
+        ? salon.timezone.trim()
+        : platformTimezone;
+    const closingTime = safeNormalizeClosingTime(salon.closingTime, platformClosingTime);
+    const autoExpireEnabled =
+      salon.autoExpireEnabled !== undefined && salon.autoExpireEnabled !== null
+        ? Boolean(salon.autoExpireEnabled)
+        : platformAutoExpireEnabled;
+    return {
+      autoExpireEnabled,
+      closingTime,
+      timezone,
+      source: 'SALON_OVERRIDE',
+      isNightShiftCutoff: isNightShiftCutoff(closingTime),
+    };
+  }
+
+  return {
+    autoExpireEnabled: platformAutoExpireEnabled,
+    closingTime: platformClosingTime,
+    timezone: platformTimezone,
+    source: 'PLATFORM_DEFAULT',
+    isNightShiftCutoff: isNightShiftCutoff(platformClosingTime),
+  };
+}
+
+export async function persistPlatformSettingsToMySql(settings: PlatformSettings): Promise<void> {
+  if (!isMySqlConnected) return;
+  const db = getDb();
+  await db.query(
+    `INSERT INTO platform_settings (id, settings, landing_page_config)
+     VALUES ('default', ?, ?)
+     ON DUPLICATE KEY UPDATE settings = VALUES(settings), landing_page_config = VALUES(landing_page_config)`,
+    [JSON.stringify(settings), JSON.stringify(settings.landingPageConfig || null)]
+  );
+}
+
+export async function loadPlatformSettingsFromMySql(): Promise<void> {
+  if (!isMySqlConnected) return;
+  try {
+    const db = getDb();
+    const [rows]: any = await db.query(
+      `SELECT settings, landing_page_config FROM platform_settings WHERE id = 'default' LIMIT 1`
+    );
+    if (Array.isArray(rows) && rows.length > 0) {
+      const parsed =
+        typeof rows[0].settings === 'string' ? JSON.parse(rows[0].settings) : rows[0].settings;
+      const landing = rows[0].landing_page_config
+        ? typeof rows[0].landing_page_config === 'string'
+          ? JSON.parse(rows[0].landing_page_config)
+          : rows[0].landing_page_config
+        : undefined;
+      if (parsed && typeof parsed === 'object') {
+        memoryStore.settings = {
+          ...JSON.parse(JSON.stringify(defaultPlatformSettings)),
+          ...parsed,
+          general: { ...defaultPlatformSettings.general, ...(parsed.general || {}) },
+          appearance: { ...defaultPlatformSettings.appearance, ...(parsed.appearance || {}) },
+          engine: { ...defaultPlatformSettings.engine, ...(parsed.engine || {}) },
+          gateway: { ...defaultPlatformSettings.gateway, ...(parsed.gateway || {}) },
+          b2bReferral: { ...defaultPlatformSettings.b2bReferral!, ...(parsed.b2bReferral || {}) },
+          landingPageConfig:
+            landing || parsed.landingPageConfig || defaultPlatformSettings.landingPageConfig,
+        };
+      }
+    }
+  } catch {
+    // Non-fatal if platform_settings table is not yet migrated
+  }
+}
+
+export function updatePlatformSettings(updates: Partial<PlatformSettings>): PlatformSettings {
+  let nextTimezone: string | undefined;
+  if (updates.general?.defaultTimezone !== undefined) {
+    const tz = String(updates.general.defaultTimezone).trim();
+    if (!isValidTimeZone(tz)) {
+      throw new Error(
+        `Invalid defaultTimezone "${updates.general.defaultTimezone}": expected a valid IANA timezone.`
+      );
+    }
+    nextTimezone = tz;
+  }
+
+  let nextClosingTime: string | undefined;
+  if (updates.engine?.defaultClosingTime !== undefined) {
+    nextClosingTime = normalizeClosingTime(updates.engine.defaultClosingTime);
+  }
+
+  if (updates.general) {
+    memoryStore.settings.general = {
+      ...defaultPlatformSettings.general,
+      ...memoryStore.settings.general,
+      ...updates.general,
+      ...(nextTimezone !== undefined ? { defaultTimezone: nextTimezone } : {}),
+    };
+  }
+  if (updates.appearance) {
+    memoryStore.settings.appearance = {
+      ...memoryStore.settings.appearance,
+      ...updates.appearance,
+    };
+  }
+  if (updates.engine) {
+    memoryStore.settings.engine = {
+      ...defaultPlatformSettings.engine,
+      ...memoryStore.settings.engine,
+      ...updates.engine,
+      ...(nextClosingTime !== undefined ? { defaultClosingTime: nextClosingTime } : {}),
+    };
+  }
+  if (updates.gateway) {
+    memoryStore.settings.gateway = { ...memoryStore.settings.gateway, ...updates.gateway };
+  }
+  if (updates.b2bReferral) {
+    memoryStore.settings.b2bReferral = {
+      ...(memoryStore.settings.b2bReferral || {
+        commissionPercent: 30,
+        refereeDiscountPercent: 20,
+        enabled: true,
+      }),
+      ...updates.b2bReferral,
+    };
+  }
+  if (updates.pwa) {
+    memoryStore.settings.pwa = {
+      ...(memoryStore.settings.pwa || { autoInstallPrompt: false }),
+      ...updates.pwa,
+    };
+  }
+  if (updates.landingPageConfig) {
+    memoryStore.settings.landingPageConfig = {
+      ...(memoryStore.settings.landingPageConfig || defaultPlatformSettings.landingPageConfig!),
+      ...updates.landingPageConfig,
+    };
+  }
+
+  salonCache.clear();
+  invalidateSalonCache().catch(() => {});
+
+  if (isMySqlConnected) {
+    persistPlatformSettingsToMySql(memoryStore.settings).catch(() => {});
+  }
+
+  return JSON.parse(JSON.stringify(memoryStore.settings));
+}
+
 export function toMySqlDatetime(val?: string | Date | null): string | null {
   if (!val) return null;
   const d = typeof val === 'string' ? new Date(val) : val;
@@ -540,9 +717,10 @@ export function seedDemoData() {
     ],
     announcement: '',
     announcementActive: false,
-    timezone: 'Asia/Kolkata',
-    closingTime: '23:59',
+    timezone: DEFAULT_TIMEZONE,
+    closingTime: DEFAULT_CLOSING_TIME,
     autoExpireEnabled: true,
+    expiryOverrideEnabled: false,
     createdAt: new Date(),
     stylists: [],
     services: [],
@@ -642,9 +820,9 @@ export async function syncDemoToMySql(salons: Salon[]) {
 
   for (const salon of salons) {
     await db.query(
-      `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id, timezone, closing_time, auto_expire_enabled)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE name=VALUES(name), organization_id=VALUES(organization_id), operating_mode=VALUES(operating_mode), timezone=VALUES(timezone), closing_time=VALUES(closing_time), auto_expire_enabled=VALUES(auto_expire_enabled)`,
+      `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id, timezone, closing_time, auto_expire_enabled, expiry_override_enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE name=VALUES(name), organization_id=VALUES(organization_id), operating_mode=VALUES(operating_mode)`,
       [
         salon.id,
         salon.organizationId || null,
@@ -656,9 +834,10 @@ export async function syncDemoToMySql(salons: Salon[]) {
         salon.currency,
         salon.address || null,
         salon.upiPaymentId || null,
-        salon.timezone || 'Asia/Kolkata',
-        salon.closingTime || '23:59',
+        salon.timezone || DEFAULT_TIMEZONE,
+        salon.closingTime || DEFAULT_CLOSING_TIME,
         salon.autoExpireEnabled !== false,
+        Boolean(salon.expiryOverrideEnabled),
       ]
     );
 

@@ -1,13 +1,11 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { QueueTicket, TicketStatus } from '../../engine/types';
-import { memoryStore, toMySqlDatetime, toIsoStringSafe } from './store';
+import { memoryStore, toMySqlDatetime, toIsoStringSafe, resolveSalonExpiryPolicy } from './store';
 import { salonRepo } from './salon.repo';
 import { cacheService } from '../../cache/cache.service';
 import {
-  DEFAULT_CLOSING_TIME,
-  DEFAULT_TIMEZONE,
   computeTicketExpiryUtc,
-  getSalonBusinessDate,
+  getEffectiveBusinessDate,
 } from '../../utils/timezone';
 
 export const ACTIVE_QUEUE_STATUSES: TicketStatus[] = [
@@ -166,7 +164,17 @@ function isActiveStatus(status: string): boolean {
 
 export const queueRepo = {
   async getNextTicketNumber(salonId: string, salonDate?: string): Promise<number> {
-    const dateKey = salonDate || getSalonBusinessDate(DEFAULT_TIMEZONE);
+    let dateKey = salonDate;
+    if (!dateKey) {
+      const salon =
+        memoryStore.salons.get(salonId) ||
+        (await salonRepo.getSalonById(salonId).catch(() => null));
+      const policy = resolveSalonExpiryPolicy(salon);
+      dateKey = getEffectiveBusinessDate({
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
+      });
+    }
     const seqKey = `queue:seq:${salonId}:${dateKey}`;
 
     if (isMySqlConnected) {
@@ -206,21 +214,25 @@ export const queueRepo = {
   async createTicket(ticket: QueueTicket): Promise<QueueTicket> {
     const salon =
       memoryStore.salons.get(ticket.salonId) || (await salonRepo.getSalonById(ticket.salonId));
-    const tz = salon?.timezone || DEFAULT_TIMEZONE;
-    const closingTime = salon?.closingTime || DEFAULT_CLOSING_TIME;
+    const policy = resolveSalonExpiryPolicy(salon);
     const refDate = ticket.checkInTime ? new Date(ticket.checkInTime) : new Date();
     const validRef = isNaN(refDate.getTime()) ? new Date() : refDate;
 
     const explicitBusinessDate = ticket.salonDate || null;
     if (!ticket.salonDate) {
-      ticket.salonDate = getSalonBusinessDate(tz, validRef);
+      ticket.salonDate = getEffectiveBusinessDate({
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
+        now: validRef,
+      });
     }
     if (ticket.expiresAt === undefined) {
       ticket.expiresAt = computeTicketExpiryUtc({
-        timezone: tz,
-        closingTime,
+        timezone: policy.timezone,
+        closingTime: policy.closingTime,
         now: validRef,
         businessDate: explicitBusinessDate || (validRef.getTime() < Date.now() - 60000 ? ticket.salonDate : null),
+        autoExpireEnabled: policy.autoExpireEnabled,
       });
     }
     ticket.doNotExpire = Boolean(ticket.doNotExpire);
@@ -698,6 +710,9 @@ export const queueRepo = {
     const ticket = await this.getTicketById(ticketId);
     if (!ticket) return null;
 
+    const shouldUpdateExpiresAt = params.expiresAt !== undefined;
+    const nextExpiresAtSql = shouldUpdateExpiresAt ? toMySqlDatetime(params.expiresAt) : undefined;
+
     if (isMySqlConnected) {
       const db = getDb();
       await db.query(
@@ -706,18 +721,27 @@ export const queueRepo = {
              do_not_expire_by = ?,
              do_not_expire_at = ?,
              do_not_expire_reason = ?,
-             expires_at = COALESCE(?, expires_at),
+             ${shouldUpdateExpiresAt ? 'expires_at = ?,' : ''}
              salon_date = COALESCE(?, salon_date)
          WHERE id = ?`,
-        [
-          params.doNotExpire ? 1 : 0,
-          params.doNotExpireBy || null,
-          toMySqlDatetime(params.doNotExpireAt),
-          params.doNotExpireReason || null,
-          toMySqlDatetime(params.expiresAt),
-          params.salonDate || null,
-          ticketId,
-        ]
+        shouldUpdateExpiresAt
+          ? [
+              params.doNotExpire ? 1 : 0,
+              params.doNotExpireBy || null,
+              toMySqlDatetime(params.doNotExpireAt),
+              params.doNotExpireReason || null,
+              nextExpiresAtSql,
+              params.salonDate || null,
+              ticketId,
+            ]
+          : [
+              params.doNotExpire ? 1 : 0,
+              params.doNotExpireBy || null,
+              toMySqlDatetime(params.doNotExpireAt),
+              params.doNotExpireReason || null,
+              params.salonDate || null,
+              ticketId,
+            ]
       );
     }
 
@@ -725,8 +749,8 @@ export const queueRepo = {
     ticket.doNotExpireBy = params.doNotExpireBy || null;
     ticket.doNotExpireAt = params.doNotExpireAt || null;
     ticket.doNotExpireReason = params.doNotExpireReason || null;
-    if (params.expiresAt !== undefined && params.expiresAt !== null) {
-      ticket.expiresAt = params.expiresAt;
+    if (shouldUpdateExpiresAt) {
+      ticket.expiresAt = params.expiresAt ?? null;
     }
     if (params.salonDate !== undefined && params.salonDate !== null) {
       ticket.salonDate = params.salonDate;
@@ -735,6 +759,56 @@ export const queueRepo = {
     memoryStore.tickets.set(ticketId, ticket);
     await syncActiveCustomerCache(ticket);
     return ticket;
+  },
+
+  async syncSalonTicketsExpiry(
+    salonId: string,
+    computeForTicket: (ticket: QueueTicket) => { expiresAt: string | null; salonDate: string }
+  ): Promise<{ updatedCount: number; updatedTickets: QueueTicket[] }> {
+    const updatedTickets: QueueTicket[] = [];
+
+    if (isMySqlConnected) {
+      const db = getDb();
+      const [rows]: any = await db.query(
+        `SELECT * FROM queue_tickets
+         WHERE salon_id = ?
+           AND status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
+           AND do_not_expire = FALSE
+           AND (appointment_id IS NULL OR appointment_id = '')`,
+        [salonId]
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        for (const row of rows) {
+          const mapped = mapTicketRow(row);
+          const { expiresAt, salonDate } = computeForTicket(mapped);
+          await db.query(
+            `UPDATE queue_tickets SET expires_at = ?, salon_date = ? WHERE id = ?`,
+            [toMySqlDatetime(expiresAt), salonDate, mapped.id]
+          );
+          mapped.expiresAt = expiresAt;
+          mapped.salonDate = salonDate;
+          memoryStore.tickets.set(mapped.id, mapped);
+          updatedTickets.push(mapped);
+          await syncActiveCustomerCache(mapped);
+        }
+      }
+      return { updatedCount: updatedTickets.length, updatedTickets };
+    }
+
+    for (const ticket of memoryStore.tickets.values()) {
+      if (ticket.salonId !== salonId) continue;
+      if (!EXPIRABLE_QUEUE_STATUSES.includes(ticket.status)) continue;
+      if (ticket.doNotExpire || ticket.appointmentId) continue;
+
+      const { expiresAt, salonDate } = computeForTicket(ticket);
+      ticket.expiresAt = expiresAt;
+      ticket.salonDate = salonDate;
+      memoryStore.tickets.set(ticket.id, ticket);
+      updatedTickets.push(ticket);
+      await syncActiveCustomerCache(ticket);
+    }
+
+    return { updatedCount: updatedTickets.length, updatedTickets };
   },
 
   async expireOverdueTicketsInStore(params?: {
@@ -746,9 +820,11 @@ export const queueRepo = {
     const nowSql = toMySqlDatetime(now);
     const expiredTickets: QueueTicket[] = [];
     const affectedSalonIds = new Set<string>();
+    const platformDefaultAutoExpire = resolveSalonExpiryPolicy(null).autoExpireEnabled;
 
     if (isMySqlConnected) {
       const db = getDb();
+      const expiryComparison = params?.now ? `qt.expires_at <= ?` : `qt.expires_at <= UTC_TIMESTAMP()`;
       let selectSql = `
         SELECT qt.*
         FROM queue_tickets qt
@@ -756,10 +832,15 @@ export const queueRepo = {
         WHERE qt.status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
           AND qt.do_not_expire = FALSE
           AND qt.expires_at IS NOT NULL
-          AND qt.expires_at <= ?
-          AND COALESCE(s.auto_expire_enabled, TRUE) = TRUE
+          AND ${expiryComparison}
+          AND CASE
+            WHEN COALESCE(s.expiry_override_enabled, FALSE) = TRUE THEN COALESCE(s.auto_expire_enabled, TRUE)
+            ELSE ?
+          END = TRUE
       `;
-      const queryParams: any[] = [nowSql];
+      const queryParams: any[] = params?.now
+        ? [nowSql, platformDefaultAutoExpire ? 1 : 0]
+        : [platformDefaultAutoExpire ? 1 : 0];
       if (params?.salonId) {
         selectSql += ` AND qt.salon_id = ?`;
         queryParams.push(params.salonId);
@@ -802,7 +883,8 @@ export const queueRepo = {
       if (isNaN(expMs) || expMs > nowMs) continue;
 
       const salon = memoryStore.salons.get(ticket.salonId);
-      if (salon && salon.autoExpireEnabled === false) continue;
+      const policy = resolveSalonExpiryPolicy(salon);
+      if (!policy.autoExpireEnabled) continue;
 
       ticket.status = 'EXPIRED';
       ticket.expiredAt = nowIso;
@@ -819,7 +901,9 @@ export const queueRepo = {
     salonId?: string;
     cutoffDate: Date;
     currentIstDate: string;
+    salonEffectiveDates?: Map<string, string>;
     now?: Date;
+    useUtcTimestamp?: boolean;
   }): Promise<{
     expiredTickets: QueueTicket[];
     carriedOverCount: number;
@@ -832,22 +916,29 @@ export const queueRepo = {
     const expiredTickets: QueueTicket[] = [];
     const affectedSalonIds = new Set<string>();
     let carriedOverCount = 0;
+    const platformDefaultPolicy = resolveSalonExpiryPolicy(null);
 
     if (isMySqlConnected) {
       const db = getDb();
+      const expiryComparison = params.useUtcTimestamp ? `qt.expires_at <= UTC_TIMESTAMP()` : `qt.expires_at <= ?`;
       let expireSelectSql = `
         SELECT qt.*
         FROM queue_tickets qt
         LEFT JOIN salons s ON s.id = qt.salon_id
         WHERE qt.status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
           AND qt.do_not_expire = FALSE
-          AND COALESCE(s.auto_expire_enabled, TRUE) = TRUE
+          AND CASE
+            WHEN COALESCE(s.expiry_override_enabled, FALSE) = TRUE THEN COALESCE(s.auto_expire_enabled, TRUE)
+            ELSE ?
+          END = TRUE
           AND (
-            (qt.expires_at IS NOT NULL AND qt.expires_at <= ?)
+            (qt.expires_at IS NOT NULL AND ${expiryComparison})
             OR (qt.expires_at IS NULL AND qt.check_in_time <= ?)
           )
       `;
-      const expireParams: any[] = [nowSql, cutoffSql];
+      const expireParams: any[] = params.useUtcTimestamp
+        ? [platformDefaultPolicy.autoExpireEnabled ? 1 : 0, cutoffSql]
+        : [platformDefaultPolicy.autoExpireEnabled ? 1 : 0, nowSql, cutoffSql];
       if (params.salonId) {
         expireSelectSql += ` AND qt.salon_id = ?`;
         expireParams.push(params.salonId);
@@ -882,34 +973,37 @@ export const queueRepo = {
         SELECT * FROM queue_tickets
         WHERE status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED')
           AND do_not_expire = TRUE
-          AND (salon_date IS NULL OR salon_date < ?)
       `;
-      const carryParams: any[] = [params.currentIstDate];
+      const carryParams: any[] = [];
       if (params.salonId) {
         carrySelectSql += ` AND salon_id = ?`;
         carryParams.push(params.salonId);
       }
       const [carryRows]: any = await db.query(carrySelectSql, carryParams);
       if (Array.isArray(carryRows) && carryRows.length > 0) {
-        const carryIds = carryRows.map((r: any) => r.id);
-        const placeholders = carryIds.map(() => '?').join(', ');
-        const [carryRes]: any = await db.query(
-          `UPDATE queue_tickets
-           SET carry_over_count = carry_over_count + 1,
-               salon_date = ?
-           WHERE id IN (${placeholders})
-             AND do_not_expire = TRUE
-             AND (salon_date IS NULL OR salon_date < ?)`,
-          [params.currentIstDate, ...carryIds, params.currentIstDate]
-        );
-        carriedOverCount = carryRes?.affectedRows || 0;
         for (const row of carryRows) {
           const mapped = mapTicketRow(row);
-          mapped.carryOverCount = (mapped.carryOverCount || 0) + 1;
-          mapped.salonDate = params.currentIstDate;
-          memoryStore.tickets.set(mapped.id, mapped);
-          affectedSalonIds.add(mapped.salonId);
-          await syncActiveCustomerCache(mapped);
+          const targetDate = params.salonEffectiveDates?.get(mapped.salonId) || params.currentIstDate;
+          if (mapped.salonDate === targetDate) continue;
+          if (mapped.salonDate && mapped.salonDate > targetDate) continue;
+
+          const [carryRes]: any = await db.query(
+            `UPDATE queue_tickets
+             SET carry_over_count = carry_over_count + 1,
+                 salon_date = ?
+             WHERE id = ?
+               AND do_not_expire = TRUE
+               AND (salon_date IS NULL OR salon_date < ?)`,
+            [targetDate, mapped.id, targetDate]
+          );
+          if ((carryRes?.affectedRows || 0) > 0) {
+            carriedOverCount++;
+            mapped.carryOverCount = (mapped.carryOverCount || 0) + 1;
+            mapped.salonDate = targetDate;
+            memoryStore.tickets.set(mapped.id, mapped);
+            affectedSalonIds.add(mapped.salonId);
+            await syncActiveCustomerCache(mapped);
+          }
         }
       }
 
@@ -926,10 +1020,16 @@ export const queueRepo = {
     for (const ticket of memoryStore.tickets.values()) {
       if (params.salonId && ticket.salonId !== params.salonId) continue;
 
+      const salon = memoryStore.salons.get(ticket.salonId);
+      const policy = resolveSalonExpiryPolicy(salon);
+      const targetEffectiveDate =
+        params.salonEffectiveDates?.get(ticket.salonId) ||
+        getEffectiveBusinessDate({ timezone: policy.timezone, closingTime: policy.closingTime, now });
+
       if (ticket.doNotExpire && isActiveStatus(ticket.status)) {
-        if (!ticket.salonDate || ticket.salonDate < params.currentIstDate) {
+        if (ticket.salonDate !== targetEffectiveDate && (!ticket.salonDate || ticket.salonDate < targetEffectiveDate)) {
           ticket.carryOverCount = (ticket.carryOverCount || 0) + 1;
-          ticket.salonDate = params.currentIstDate;
+          ticket.salonDate = targetEffectiveDate;
           memoryStore.tickets.set(ticket.id, ticket);
           carriedOverCount++;
           affectedSalonIds.add(ticket.salonId);
@@ -942,8 +1042,7 @@ export const queueRepo = {
         continue;
       }
 
-      const salon = memoryStore.salons.get(ticket.salonId);
-      if (salon && salon.autoExpireEnabled === false) continue;
+      if (!policy.autoExpireEnabled) continue;
 
       const expMs = ticket.expiresAt ? Date.parse(ticket.expiresAt) : NaN;
       const checkInMs = ticket.checkInTime ? Date.parse(ticket.checkInTime) : NaN;

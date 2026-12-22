@@ -2,7 +2,7 @@ import { repository } from '../../db/repository';
 import { websocketHub } from '../../websocket/hub';
 import { cacheService } from '../../cache/cache.service';
 import { queueEngine } from '../../engine/queue-engine';
-import { DEFAULT_TIMEZONE, getSalonBusinessDate } from '../../utils/timezone';
+import { getEffectiveBusinessDate } from '../../utils/timezone';
 import { jobQueue } from '../job-queue';
 import type { QueueJob } from '../types';
 
@@ -23,7 +23,46 @@ export async function executeMidnightQueueReset(params: ResetParams = {}): Promi
   istDate: string;
 }> {
   const now = params.now || new Date();
-  const istDate = getSalonBusinessDate(DEFAULT_TIMEZONE, now);
+  const settings = repository.getPlatformSettings();
+  const platformPolicy = repository.resolveSalonExpiryPolicy(null, settings);
+
+  let targetSalonEffectiveDate: string | null = null;
+  const salonEffectiveDates = new Map<string, string>();
+
+  if (params.salonId) {
+    const targetSalon = await repository.getSalonById(params.salonId).catch(() => null);
+    const policy = repository.resolveSalonExpiryPolicy(targetSalon, settings);
+    targetSalonEffectiveDate = getEffectiveBusinessDate({
+      timezone: policy.timezone,
+      closingTime: policy.closingTime,
+      now,
+    });
+    salonEffectiveDates.set(params.salonId, targetSalonEffectiveDate);
+    if (targetSalon?.id && targetSalon.id !== params.salonId) {
+      salonEffectiveDates.set(targetSalon.id, targetSalonEffectiveDate);
+    }
+  } else {
+    const allSalons = await repository.getAllSalons().catch(() => []);
+    for (const s of allSalons) {
+      const policy = repository.resolveSalonExpiryPolicy(s, settings);
+      salonEffectiveDates.set(
+        s.id,
+        getEffectiveBusinessDate({
+          timezone: policy.timezone,
+          closingTime: policy.closingTime,
+          now,
+        })
+      );
+    }
+  }
+
+  const istDate =
+    targetSalonEffectiveDate ||
+    getEffectiveBusinessDate({
+      timezone: platformPolicy.timezone,
+      closingTime: platformPolicy.closingTime,
+      now,
+    });
   const lockKey = params.salonId ? `lock:nightly_reset:${istDate}:${params.salonId}` : `lock:nightly_reset:${istDate}`;
 
   if (!params.force) {
@@ -43,12 +82,7 @@ export async function executeMidnightQueueReset(params: ResetParams = {}): Promi
 
   let cutoffHours = params.cutoffHours;
   if (!cutoffHours) {
-    try {
-      const settings = await repository.getPlatformSettings();
-      cutoffHours = settings?.ticketRetentionHours || 12;
-    } catch {
-      cutoffHours = 12;
-    }
+    cutoffHours = settings?.engine?.ticketRetentionHours || 12;
   }
 
   const cutoffDate = new Date(now.getTime() - cutoffHours * 60 * 60 * 1000);
@@ -59,7 +93,9 @@ export async function executeMidnightQueueReset(params: ResetParams = {}): Promi
     salonId: params.salonId,
     cutoffDate,
     currentIstDate: istDate,
+    salonEffectiveDates,
     now,
+    useUtcTimestamp: !params.now,
   });
 
   const salonsToBroadcast = Array.from(

@@ -25,4 +25,5 @@ export {
   syncDemoToMySql,
   toMySqlDatetime,
   toIsoStringSafe,
+  resolveSalonExpiryPolicy,
 } from './repositories/index';

@@ -6,7 +6,7 @@ import { authService, type AuthenticatedUser } from '../auth/auth-service';
 import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { parseAndValidateMobile } from '../security/phone-validator';
-import { extractSessionToken, requireAuthRole } from '../security/route-auth';
+import { extractSessionToken, requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
 import { cacheService } from '../cache/cache.service';
 import {
   ACTIVE_QUEUE_STATUSES,
@@ -31,21 +31,6 @@ function isCallerTicketOwner(
   const authLast10 = extractPhoneLast10(auth.phone);
   const ticketLast10 = extractPhoneLast10(ticket.customerPhone);
   return Boolean(authLast10 && ticketLast10 && authLast10 === ticketLast10);
-}
-
-function isAuthorizedSalonStaff(
-  auth: AuthenticatedUser | null,
-  salonId: string,
-  salon?: { ownerId?: string | null; organizationId?: string | null } | null
-): boolean {
-  if (!auth) return false;
-  if (auth.role === 'SUPER_ADMIN') return true;
-  if (!['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role)) return false;
-  if (auth.salonId && auth.salonId === salonId) return true;
-  if (salon?.ownerId && salon.ownerId === auth.id) return true;
-  if (Array.isArray(auth.branches) && auth.branches.some((b) => b.id === salonId)) return true;
-  if (auth.organizationId && salon?.organizationId && auth.organizationId === salon.organizationId) return true;
-  return false;
 }
 
 function canCallerViewTicketPii(
@@ -359,6 +344,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
             positionInQueue: idx >= 0 ? idx + 1 : matchedInQueue?.positionInQueue || t.positionInQueue,
             salonName: salon?.name || 'Engine Que Salon',
             salonSlug: salon?.slug || 'salon',
+            salonTimezone: repository.resolveSalonExpiryPolicy(salon).timezone,
             stylistName: stylist?.name || 'Master Barber',
             isMine: true,
           };
@@ -401,7 +387,10 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
     const auth = await resolveOptionalAuth(headers, cookie);
     const isMine = isCallerTicketOwner(auth, ticket);
     const canViewPii = canCallerViewTicketPii(auth, ticket, salon);
-    return sanitizeTicketForCaller(ticket, canViewPii, isMine);
+    return {
+      ...sanitizeTicketForCaller(ticket, canViewPii, isMine),
+      salonTimezone: repository.resolveSalonExpiryPolicy(salon).timezone,
+    };
   })
 
   // 5. Barber 1-Tap [CALL NEXT]
@@ -1000,6 +989,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         ...sanitizeTicketForCaller(t, canViewPii, isMine),
         salonName: salon?.name || 'Engine Que Salon',
         salonSlug: salon?.slug || 'salon',
+        salonTimezone: repository.resolveSalonExpiryPolicy(salon).timezone,
         stylistName: stylist?.name || 'Master Barber',
       };
     });

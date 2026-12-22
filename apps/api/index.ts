@@ -51,6 +51,8 @@ registerPayoutHandler();
 if (process.env.NODE_ENV !== 'test') {
   await initDatabase();
   seedDemoData();
+  const { loadPlatformSettingsFromMySql } = await import('./src/db/repositories/store');
+  await loadPlatformSettingsFromMySql();
   await authService.seedDefaultUsers();
   jobQueue.startWorker(2000);
 } else {

@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS salons (
   timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Kolkata',
   closing_time VARCHAR(5) NOT NULL DEFAULT '23:59',
   auto_expire_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  expiry_override_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
