@@ -14,6 +14,7 @@
     "db:seed": "bun src/db/cli.ts seed",
     "db:rollback": "bun src/db/cli.ts rollback",
     "db:reset": "bun src/db/cli.ts reset",
+    "worker:reset-nightly": "bun src/worker/run-nightly-reset.ts",
     "test": "bun test --parallel=1"
   },
   "devDependencies": {

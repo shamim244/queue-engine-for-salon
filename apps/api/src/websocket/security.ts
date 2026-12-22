@@ -220,7 +220,7 @@ export async function verifyAdminAccess(token?: string, adminKey?: string): Prom
   if (token) {
     try {
       const auth = await authService.validateSession(token);
-      if (auth && (auth.role === 'SUPERADMIN' || (auth as any).role === 'ADMIN')) {
+      if (auth && (auth.role === 'SUPER_ADMIN' || (auth as any).role === 'SUPERADMIN' || (auth as any).role === 'ADMIN')) {
         return true;
       }
     } catch {}

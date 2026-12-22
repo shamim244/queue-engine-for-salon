@@ -2,14 +2,15 @@ import type { Appointment, AppointmentStatus, QueueTicket, TicketStatus } from '
 
 // Allowed ticket state transitions map
 const VALID_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
-  WAITING: ['SUMMONED', 'SOFT_BUMPED', 'IN_CHAIR', 'PAUSED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'],
-  SUMMONED: ['IN_CHAIR', 'SOFT_BUMPED', 'WAITING', 'PAUSED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'],
-  SOFT_BUMPED: ['SUMMONED', 'IN_CHAIR', 'PAUSED', 'COMPLETED', 'CANCELLED', 'NO_SHOW'],
-  PAUSED: ['WAITING', 'SUMMONED', 'CANCELLED'],
+  WAITING: ['SUMMONED', 'SOFT_BUMPED', 'IN_CHAIR', 'PAUSED', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'EXPIRED'],
+  SUMMONED: ['IN_CHAIR', 'SOFT_BUMPED', 'WAITING', 'PAUSED', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'EXPIRED'],
+  SOFT_BUMPED: ['SUMMONED', 'IN_CHAIR', 'PAUSED', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'EXPIRED'],
+  PAUSED: ['WAITING', 'SUMMONED', 'CANCELLED', 'EXPIRED'],
   IN_CHAIR: ['COMPLETED', 'CANCELLED'],
   COMPLETED: [],
   CANCELLED: [],
   NO_SHOW: [],
+  EXPIRED: [],
 };
 
 export function canTransitionTicket(currentStatus: TicketStatus, targetStatus: TicketStatus): boolean {

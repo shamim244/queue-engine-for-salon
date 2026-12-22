@@ -1,14 +1,18 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { PlatformSettings, AuditLog, MaintenanceMode } from '../../engine/types';
-import { memoryStore, toIsoStringSafe } from './store';
+import { memoryStore, toIsoStringSafe, toMySqlDatetime, defaultPlatformSettings } from './store';
 import { websocketHub } from '../../websocket/hub';
 import { queueRepo } from './queue.repo';
 import { salonRepo } from './salon.repo';
 import { organizationRepo } from './organization.repo';
+import { getSalonBusinessDate, getIstDayUtcRange, DEFAULT_TIMEZONE } from '../../utils/timezone';
 
 export const analyticsRepo = {
   async getSalonMetrics(salonId: string) {
     const activeTickets = await queueRepo.getActiveTickets(salonId);
+    const salon = await salonRepo.getSalonById(salonId);
+    const tz = salon?.timezone || DEFAULT_TIMEZONE;
+    const todayRange = getIstDayUtcRange(undefined, tz);
     let totalServedToday = 0;
     let totalRevenueToday = 0;
 
@@ -17,17 +21,22 @@ export const analyticsRepo = {
       const [rows]: any = await db.query(
         `SELECT COUNT(*) as served, COALESCE(SUM(payment_amount), 0) as revenue
          FROM queue_tickets
-         WHERE salon_id = ? AND status = 'COMPLETED' AND DATE(completed_time) = CURRENT_DATE()`,
-        [salonId]
+         WHERE salon_id = ? AND status = 'COMPLETED' AND completed_time >= ? AND completed_time < ?`,
+        [salonId, toMySqlDatetime(todayRange.startDate), toMySqlDatetime(todayRange.endDate)]
       );
       if (rows.length > 0) {
         totalServedToday = Number(rows[0].served);
         totalRevenueToday = Number(rows[0].revenue);
       }
     } else {
-      const completed = Array.from(memoryStore.tickets.values()).filter(
-        (t) => t.salonId === salonId && t.status === 'COMPLETED'
-      );
+      const startMs = todayRange.startDate.getTime();
+      const endMs = todayRange.endDate.getTime();
+      const completed = Array.from(memoryStore.tickets.values()).filter((t) => {
+        if (t.salonId !== salonId || t.status !== 'COMPLETED') return false;
+        if (!t.completedTime) return true;
+        const ms = new Date(t.completedTime).getTime();
+        return ms >= startMs && ms < endMs;
+      });
       totalServedToday = completed.length;
       totalRevenueToday = completed.reduce((sum, t) => sum + (t.paymentAmount || t.totalPrice), 0);
     }
@@ -60,23 +69,32 @@ export const analyticsRepo = {
     const servicesCountMap: Record<string, number> = {};
     const dailyTrendsMap: Record<string, { date: string; served: number; revenue: number; cash: number; online: number }> = {};
 
+    const salon = await salonRepo.getSalonById(salonId);
+    const tz = salon?.timezone || DEFAULT_TIMEZONE;
     const targetDate = options?.date;
+    const todayIst = getSalonBusinessDate(tz);
 
     if (isMySqlConnected) {
       const db = getDb();
-      let dateFilter = `DATE(completed_time) = CURRENT_DATE()`;
-      const queryDateParams: any[] = [];
+      const todayRange = getIstDayUtcRange(todayIst, tz);
+      let dateFilter = `completed_time >= ? AND completed_time < ?`;
+      const queryDateParams: any[] = [toMySqlDatetime(todayRange.startDate), toMySqlDatetime(todayRange.endDate)];
 
       if (targetDate) {
-        dateFilter = `DATE(completed_time) = ?`;
-        queryDateParams.push(targetDate);
+        const range = getIstDayUtcRange(targetDate, tz);
+        dateFilter = `completed_time >= ? AND completed_time < ?`;
+        queryDateParams.splice(0, queryDateParams.length, toMySqlDatetime(range.startDate), toMySqlDatetime(range.endDate));
       } else if (options?.startDate && options?.endDate) {
-        dateFilter = `DATE(completed_time) BETWEEN ? AND ?`;
-        queryDateParams.push(options.startDate, options.endDate);
+        const rStart = getIstDayUtcRange(options.startDate, tz);
+        const rEnd = getIstDayUtcRange(options.endDate, tz);
+        dateFilter = `completed_time >= ? AND completed_time < ?`;
+        queryDateParams.splice(0, queryDateParams.length, toMySqlDatetime(rStart.startDate), toMySqlDatetime(rEnd.endDate));
       } else if (timeframe === 'week') {
-        dateFilter = `completed_time >= DATE_SUB(NOW(), INTERVAL 7 DAY)`;
+        dateFilter = `completed_time >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)`;
+        queryDateParams.length = 0;
       } else if (timeframe === 'month') {
-        dateFilter = `completed_time >= DATE_SUB(NOW(), INTERVAL 30 DAY)`;
+        dateFilter = `completed_time >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)`;
+        queryDateParams.length = 0;
       }
 
       let sql = `SELECT * FROM queue_tickets 
@@ -110,19 +128,19 @@ export const analyticsRepo = {
     } else {
       const now = Date.now();
       const cutoffMs = timeframe === 'month' ? 30 * 86400000 : timeframe === 'week' ? 7 * 86400000 : 86400000;
+      const targetRange = targetDate
+        ? getIstDayUtcRange(targetDate, tz)
+        : (options?.startDate && options?.endDate
+          ? { startDate: getIstDayUtcRange(options.startDate, tz).startDate, endDate: getIstDayUtcRange(options.endDate, tz).endDate }
+          : (timeframe === 'day' ? getIstDayUtcRange(todayIst, tz) : null));
       completedTickets = Array.from(memoryStore.tickets.values()).filter((t) => {
         if (t.status !== 'COMPLETED' || t.salonId !== salonId) return false;
         if (stylistId && t.stylistId !== stylistId) return false;
         if (!t.completedTime) return false;
-        const compDate = t.completedTime.split('T')[0];
-        if (targetDate) {
-          return compDate === targetDate;
-        }
-        if (timeframe === 'day') {
-          const today = new Date().toISOString().split('T')[0];
-          return compDate === today;
-        }
         const compTime = new Date(t.completedTime).getTime();
+        if (targetRange) {
+          return compTime >= targetRange.startDate.getTime() && compTime < targetRange.endDate.getTime();
+        }
         return (now - compTime) <= cutoffMs;
       });
     }
@@ -137,8 +155,8 @@ export const analyticsRepo = {
         onlineRevenue += amount;
       }
 
-      // Daily Trends Aggregation
-      const dateKey = t.completedTime ? t.completedTime.split('T')[0] : new Date().toISOString().split('T')[0];
+      // Daily Trends Aggregation (in salon IST date)
+      const dateKey = t.completedTime ? getSalonBusinessDate(tz, new Date(t.completedTime)) : todayIst;
       if (!dailyTrendsMap[dateKey]) {
         dailyTrendsMap[dateKey] = { date: dateKey, served: 0, revenue: 0, cash: 0, online: 0 };
       }
@@ -175,7 +193,7 @@ export const analyticsRepo = {
       salonId,
       stylistId,
       timeframe,
-      selectedDate: targetDate || (timeframe === 'day' ? new Date().toISOString().split('T')[0] : undefined),
+      selectedDate: targetDate || (timeframe === 'day' ? todayIst : undefined),
       totalServedToday,
       totalRevenueToday,
       cashRevenue,
@@ -235,16 +253,23 @@ export const analyticsRepo = {
   },
 
   async getTotalTicketsToday(): Promise<number> {
+    const todayRange = getIstDayUtcRange(undefined, DEFAULT_TIMEZONE);
     if (isMySqlConnected) {
       const db = getDb();
       const [rows]: any = await db.query(
-        `SELECT COUNT(*) as count FROM queue_tickets WHERE DATE(check_in_time) = CURRENT_DATE()`
+        `SELECT COUNT(*) as count FROM queue_tickets WHERE check_in_time >= ? AND check_in_time < ?`,
+        [toMySqlDatetime(todayRange.startDate), toMySqlDatetime(todayRange.endDate)]
       );
       return Number(rows[0]?.count || 0);
     }
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const startMs = todayRange.startDate.getTime();
+    const endMs = todayRange.endDate.getTime();
     const tickets = Array.from(memoryStore.tickets.values());
-    const count = tickets.filter((t) => t.checkInTime && t.checkInTime.slice(0, 10) === todayStr).length;
+    const count = tickets.filter((t) => {
+      if (!t.checkInTime) return false;
+      const ms = new Date(t.checkInTime).getTime();
+      return ms >= startMs && ms < endMs;
+    }).length;
     return count;
   },
 

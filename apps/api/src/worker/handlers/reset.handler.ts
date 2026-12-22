@@ -1,79 +1,127 @@
-import { getDb, isMySqlConnected } from '../../db/mysql';
 import { repository } from '../../db/repository';
 import { websocketHub } from '../../websocket/hub';
+import { cacheService } from '../../cache/cache.service';
+import { queueEngine } from '../../engine/queue-engine';
+import { DEFAULT_TIMEZONE, getSalonBusinessDate } from '../../utils/timezone';
 import { jobQueue } from '../job-queue';
 import type { QueueJob } from '../types';
 
 export interface ResetParams {
   cutoffHours?: number;
   salonId?: string;
+  force?: boolean;
+  now?: Date;
 }
 
 export async function executeMidnightQueueReset(params: ResetParams = {}): Promise<{
   success: boolean;
+  skipped?: boolean;
   expiredCount: number;
+  carriedOverCount: number;
+  affectedSalonIds: string[];
   cutoffTime: string;
+  istDate: string;
 }> {
-  const cutoffHours = params.cutoffHours || 12;
-  const cutoffDate = new Date(Date.now() - cutoffHours * 60 * 60 * 1000);
+  const now = params.now || new Date();
+  const istDate = getSalonBusinessDate(DEFAULT_TIMEZONE, now);
+  const lockKey = params.salonId ? `lock:nightly_reset:${istDate}:${params.salonId}` : `lock:nightly_reset:${istDate}`;
+
+  if (!params.force) {
+    const acquired = await cacheService.setNx(lockKey, { ts: now.toISOString() }, 300).catch(() => true);
+    if (!acquired) {
+      return {
+        success: true,
+        skipped: true,
+        expiredCount: 0,
+        carriedOverCount: 0,
+        affectedSalonIds: [],
+        cutoffTime: now.toISOString(),
+        istDate,
+      };
+    }
+  }
+
+  let cutoffHours = params.cutoffHours;
+  if (!cutoffHours) {
+    try {
+      const settings = await repository.getPlatformSettings();
+      cutoffHours = settings?.ticketRetentionHours || 12;
+    } catch {
+      cutoffHours = 12;
+    }
+  }
+
+  const cutoffDate = new Date(now.getTime() - cutoffHours * 60 * 60 * 1000);
   const cutoffIso = cutoffDate.toISOString();
 
-  let expiredCount = 0;
-  const affectedSalonIds = new Set<string>();
+  // Strictly isolated to queue_tickets (appointments table is never touched)
+  const { expiredTickets, carriedOverCount, affectedSalonIds } = await repository.resetMidnightQueueInStore({
+    salonId: params.salonId,
+    cutoffDate,
+    currentIstDate: istDate,
+    now,
+  });
 
-  if (params.salonId) {
-    affectedSalonIds.add(params.salonId);
-  }
+  const salonsToBroadcast = Array.from(
+    new Set(params.salonId ? [...affectedSalonIds, params.salonId] : affectedSalonIds)
+  );
+  const nowIso = new Date().toISOString();
 
-  if (isMySqlConnected) {
-    try {
-      const db = getDb();
-      let query = `UPDATE queue_tickets 
-                   SET status = 'NO_SHOW' 
-                   WHERE status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED') 
-                     AND check_in_time <= DATE_SUB(NOW(), INTERVAL ? HOUR)`;
-      const queryParams: any[] = [cutoffHours];
-
-      if (params.salonId) {
-        query += ` AND salon_id = ?`;
-        queryParams.push(params.salonId);
-      }
-
-      const [res]: any = await db.query(query, queryParams);
-      expiredCount = res?.affectedRows || 0;
-    } catch (err: any) {
-      console.warn(`[ResetHandler MySQL Warning] ${err.message}`);
+  for (const sId of salonsToBroadcast) {
+    await cacheService.del(`queue:expiry_sweep:${sId}`).catch(() => {});
+    const remaining = await queueEngine.recalculateQueue(sId, { skipExpiry: true }).catch(() => []);
+    const salon = await repository.getSalonById(sId).catch(() => null);
+    if (salon) {
+      websocketHub.registerAlias(salon.id, salon.slug);
     }
-  }
 
-  // Also clean up any in-memory tickets (for fallback / unit test environments)
-  const allSalons = await repository.getAllSalons();
-  for (const s of allSalons) {
-    if (params.salonId && s.id !== params.salonId) continue;
-    const active = await repository.getActiveTickets(s.id);
-    for (const t of active) {
-      const ticketTime = new Date(t.checkInTime).getTime();
-      if (ticketTime <= cutoffDate.getTime()) {
-        await repository.updateTicketStatus(t.id, 'NO_SHOW');
-        expiredCount++;
-        affectedSalonIds.add(s.id);
-      }
+    for (const expiredTicket of expiredTickets) {
+      if (expiredTicket.salonId !== sId) continue;
+      websocketHub.broadcastToSalon(
+        sId,
+        {
+          type: 'TICKET_EXPIRED',
+          salonId: sId,
+          ticket: expiredTicket,
+          activeQueueCount: remaining.length,
+          timestamp: nowIso,
+        },
+        salon?.slug
+      );
     }
-  }
 
-  // Broadcast updates to clients in affected salons
-  for (const sId of affectedSalonIds) {
-    websocketHub.broadcastToSalon(sId, {
-      type: 'QUEUE_UPDATED',
-      salonId: sId,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      sId,
+      {
+        type: 'QUEUE_RESET',
+        salonId: sId,
+        tickets: remaining,
+        activeQueueCount: remaining.length,
+        timestamp: nowIso,
+      },
+      salon?.slug
+    );
+
+    websocketHub.broadcastToSalon(
+      sId,
+      {
+        type: 'QUEUE_UPDATED',
+        salonId: sId,
+        tickets: remaining,
+        activeQueueCount: remaining.length,
+        timestamp: nowIso,
+      },
+      salon?.slug
+    );
   }
 
   return {
     success: true,
-    expiredCount,
+    expiredCount: expiredTickets.length,
+    carriedOverCount,
+    affectedSalonIds,
     cutoffTime: cutoffIso,
+    istDate,
   };
 }
 
@@ -81,15 +129,4 @@ export function registerResetHandler() {
   jobQueue.registerHandler('MIDNIGHT_RESET', async (job: QueueJob<ResetParams>) => {
     return await executeMidnightQueueReset(job.payload || {});
   });
-}
-
-function toMySqlDatetime(isoStr: string): string {
-  const d = new Date(isoStr);
-  const YYYY = d.getUTCFullYear();
-  const MM = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const DD = String(d.getUTCDate()).padStart(2, '0');
-  const HH = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  const ss = String(d.getUTCSeconds()).padStart(2, '0');
-  return `${YYYY}-${MM}-${DD} ${HH}:${mm}:${ss}`;
 }

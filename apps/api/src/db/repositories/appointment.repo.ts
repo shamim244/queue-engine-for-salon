@@ -6,8 +6,41 @@ import type {
   PayoutStatus,
   AppointmentBookingPolicy,
 } from '../../engine/types';
-import { memoryStore, toMySqlDatetime, toIsoStringSafe } from './store';
+import { memoryStore, toMySqlDatetime, toIsoStringSafe, defaultPaymentGatewaySettings } from './store';
 import { salonRepo } from './salon.repo';
+import { parseSalonDateTimeToUtc } from '../../utils/timezone';
+
+function mapAppointmentRow(r: any): Appointment {
+  return {
+    id: r.id,
+    salonId: r.salon_id,
+    stylistId: r.stylist_id,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    serviceId: r.service_id,
+    serviceName: r.service_name,
+    scheduledDate:
+      typeof r.scheduled_date === 'string'
+        ? r.scheduled_date.slice(0, 10)
+        : new Date(r.scheduled_date).toISOString().slice(0, 10),
+    slotStartTime: r.slot_start_time,
+    slotEndTime: r.slot_end_time,
+    durationMinutes: r.duration_minutes,
+    advanceAmount: Number(r.advance_amount),
+    totalPrice: Number(r.total_price),
+    paymentMethod: r.payment_method,
+    gatewayOrderId: r.gateway_order_id,
+    gatewayPaymentId: r.gateway_payment_id,
+    escrowStatus: r.escrow_status,
+    status: r.status,
+    rescheduledFromId: r.rescheduled_from_id,
+    payoutId: r.payout_id || null,
+    settledAt: toIsoStringSafe(r.settled_at) || null,
+    linkedTicketId: r.linked_ticket_id || null,
+    createdAt: toIsoStringSafe(r.created_at) || undefined,
+    updatedAt: toIsoStringSafe(r.updated_at) || undefined,
+  };
+}
 
 interface PendingSlotLock {
   salonId: string;
@@ -88,8 +121,8 @@ export const appointmentRepo = {
             service_id, service_name, scheduled_date, slot_start_time,
             slot_end_time, duration_minutes, advance_amount, total_price,
             payment_method, gateway_order_id, gateway_payment_id,
-            escrow_status, status, rescheduled_from_id, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            escrow_status, status, rescheduled_from_id, payout_id, settled_at, linked_ticket_id, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
             stylist_id = VALUES(stylist_id),
             scheduled_date = VALUES(scheduled_date),
@@ -99,6 +132,9 @@ export const appointmentRepo = {
             escrow_status = VALUES(escrow_status),
             advance_amount = VALUES(advance_amount),
             total_price = VALUES(total_price),
+            payout_id = COALESCE(VALUES(payout_id), payout_id),
+            settled_at = COALESCE(VALUES(settled_at), settled_at),
+            linked_ticket_id = COALESCE(VALUES(linked_ticket_id), linked_ticket_id),
             updated_at = VALUES(updated_at)`,
           [
             record.id,
@@ -120,6 +156,9 @@ export const appointmentRepo = {
             record.escrowStatus,
             record.status,
             record.rescheduledFromId || null,
+            record.payoutId || null,
+            toMySqlDatetime(record.settledAt),
+            record.linkedTicketId || null,
             toMySqlDatetime(record.createdAt),
             toMySqlDatetime(record.updatedAt),
           ]
@@ -151,32 +190,7 @@ export const appointmentRepo = {
           [id]
         );
         if (rows && rows.length > 0) {
-          const r = rows[0];
-          const appt: Appointment = {
-            id: r.id,
-            salonId: r.salon_id,
-            stylistId: r.stylist_id,
-            customerName: r.customer_name,
-            customerPhone: r.customer_phone,
-            serviceId: r.service_id,
-            serviceName: r.service_name,
-            scheduledDate: typeof r.scheduled_date === 'string' ? r.scheduled_date.slice(0, 10) : new Date(r.scheduled_date).toISOString().slice(0, 10),
-            slotStartTime: r.slot_start_time,
-            slotEndTime: r.slot_end_time,
-            durationMinutes: r.duration_minutes,
-            advanceAmount: Number(r.advance_amount),
-            totalPrice: Number(r.total_price),
-            paymentMethod: r.payment_method,
-            gatewayOrderId: r.gateway_order_id,
-            gatewayPaymentId: r.gateway_payment_id,
-            escrowStatus: r.escrow_status,
-            status: r.status,
-            rescheduledFromId: r.rescheduled_from_id,
-            payoutId: r.payout_id || null,
-            settledAt: toIsoStringSafe(r.settled_at) || null,
-            createdAt: toIsoStringSafe(r.created_at) || undefined,
-            updatedAt: toIsoStringSafe(r.updated_at) || undefined,
-          };
+          const appt = mapAppointmentRow(rows[0]);
           memoryStore.appointments.set(appt.id, appt);
           return appt;
         }
@@ -236,34 +250,7 @@ export const appointmentRepo = {
 
         if (rows && rows.length > 0) {
           return rows.map((r: any) => {
-            const appt: Appointment = {
-              id: r.id,
-              salonId: r.salon_id,
-              stylistId: r.stylist_id,
-              customerName: r.customer_name,
-              customerPhone: r.customer_phone,
-              serviceId: r.service_id,
-              serviceName: r.service_name,
-              scheduledDate:
-                typeof r.scheduled_date === 'string'
-                  ? r.scheduled_date.slice(0, 10)
-                  : new Date(r.scheduled_date).toISOString().slice(0, 10),
-              slotStartTime: r.slot_start_time,
-              slotEndTime: r.slot_end_time,
-              durationMinutes: r.duration_minutes,
-              advanceAmount: Number(r.advance_amount),
-              totalPrice: Number(r.total_price),
-              paymentMethod: r.payment_method,
-              gatewayOrderId: r.gateway_order_id,
-              gatewayPaymentId: r.gateway_payment_id,
-              escrowStatus: r.escrow_status,
-              status: r.status,
-              rescheduledFromId: r.rescheduled_from_id,
-              payoutId: r.payout_id || null,
-              settledAt: toIsoStringSafe(r.settled_at) || null,
-              createdAt: toIsoStringSafe(r.created_at) || undefined,
-              updatedAt: toIsoStringSafe(r.updated_at) || undefined,
-            };
+            const appt = mapAppointmentRow(r);
             memoryStore.appointments.set(appt.id, appt);
             return appt;
           });
@@ -336,6 +323,7 @@ export const appointmentRepo = {
             rescheduled_from_id = COALESCE(?, rescheduled_from_id),
             payout_id = COALESCE(?, payout_id),
             settled_at = COALESCE(?, settled_at),
+            linked_ticket_id = COALESCE(?, linked_ticket_id),
             updated_at = NOW()
           WHERE id = ?`,
           [
@@ -352,6 +340,7 @@ export const appointmentRepo = {
             updates.rescheduledFromId || null,
             updates.payoutId || null,
             toMySqlDatetime(updates.settledAt),
+            updates.linkedTicketId || null,
             id,
           ]
         );
@@ -429,10 +418,13 @@ export const appointmentRepo = {
       throw new Error(`Cannot reschedule appointment in ${existing.status} status`);
     }
 
-    // 1-Hour Cutoff Enforcement
-    // Combine existing scheduledDate and slotStartTime
-    const [startHour, startMin] = existing.slotStartTime.split(':').map(Number);
-    const scheduledDateTime = new Date(`${existing.scheduledDate}T${existing.slotStartTime}:00`);
+    // 1-Hour Cutoff Enforcement in salon timezone (IST default)
+    const salon = await salonRepo.getSalonById(existing.salonId);
+    const scheduledDateTime = parseSalonDateTimeToUtc(
+      existing.scheduledDate,
+      existing.slotStartTime,
+      salon?.timezone
+    );
     const nowMs = Date.now();
     const slotMs = scheduledDateTime.getTime();
 
@@ -675,29 +667,7 @@ export const appointmentRepo = {
           [salonId, startDate, endDate]
         );
         if (rows && rows.length > 0) {
-          return rows.map((r) => ({
-            id: r.id,
-            salonId: r.salon_id,
-            stylistId: r.stylist_id,
-            customerName: r.customer_name,
-            customerPhone: r.customer_phone,
-            serviceId: r.service_id,
-            serviceName: r.service_name,
-            scheduledDate: typeof r.scheduled_date === 'string' ? r.scheduled_date.slice(0, 10) : new Date(r.scheduled_date).toISOString().slice(0, 10),
-            slotStartTime: r.slot_start_time,
-            slotEndTime: r.slot_end_time,
-            durationMinutes: r.duration_minutes,
-            advanceAmount: Number(r.advance_amount),
-            totalPrice: Number(r.total_price),
-            paymentMethod: r.payment_method,
-            gatewayOrderId: r.gateway_order_id,
-            gatewayPaymentId: r.gateway_payment_id,
-            escrowStatus: r.escrow_status,
-            status: r.status,
-            rescheduledFromId: r.rescheduled_from_id,
-            createdAt: toIsoStringSafe(r.created_at) || new Date().toISOString(),
-            updatedAt: toIsoStringSafe(r.updated_at) || new Date().toISOString(),
-          }));
+          return rows.map((r) => mapAppointmentRow(r));
         }
       } catch (err) {
         console.warn('[appointmentRepo] MySQL getCompletedAppointmentsForPeriod error:', err);

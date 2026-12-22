@@ -18,9 +18,10 @@ export type TicketStatus =
   | 'SOFT_BUMPED'   // Not present within 3-min grace, moved to next slot
   | 'CANCELLED'     // Cancelled by client or barber
   | 'NO_SHOW'       // Marked as no-show
-  | 'PAUSED';       // Stepped out on errand/tea, held without blocking active calls until resumed
+  | 'PAUSED'        // Stepped out on errand/tea, held without blocking active calls until resumed
+  | 'EXPIRED';      // Auto-expired at salon end-of-day
 
-export type TicketSource = 'QR_SCAN' | 'BARBER_QUICK_ADD' | 'RECEPTIONIST' | 'REMOTE_WEB';
+export type TicketSource = 'QR_SCAN' | 'BARBER_QUICK_ADD' | 'RECEPTIONIST' | 'REMOTE_WEB' | 'APPOINTMENT';
 
 export type PaymentStatus = 'PENDING' | 'CASH_PAID' | 'ONLINE_PAID';
 
@@ -459,6 +460,9 @@ export interface Salon {
   loyaltyReferrerBonus?: number;
   loyaltyRefereeDiscount?: number;
   loyaltyRewardDescription?: string;
+  timezone?: string;
+  closingTime?: string;
+  autoExpireEnabled?: boolean;
   appointmentPolicy?: AppointmentBookingPolicy;
   services: ServiceDefinition[];
   stylists: Stylist[];
@@ -500,6 +504,16 @@ export interface QueueTicket {
   couponDiscountType?: CouponDiscountType | null;
   couponDiscountValue?: number | null;
   couponMaxDiscount?: number | null;
+  expiresAt?: string | null;
+  expiredAt?: string | null;
+  doNotExpire?: boolean;
+  doNotExpireBy?: string | null;
+  doNotExpireAt?: string | null;
+  doNotExpireReason?: string | null;
+  carryOverCount?: number;
+  salonDate?: string | null;
+  appointmentId?: string | null;
+  isMine?: boolean;
 }
 
 export interface QueueEventPayload {
@@ -509,13 +523,26 @@ export interface QueueEventPayload {
     | 'TICKET_SEATED' 
     | 'TICKET_COMPLETED' 
     | 'TICKET_CANCELLED' 
-    | 'TICKET_SOFT_BUMPED' 
+    | 'TICKET_SOFT_BUMPED'
+    | 'TICKET_PAUSED'
+    | 'TICKET_RESUMED'
+    | 'TICKET_TRANSFERRED'
+    | 'TICKET_UPDATED'
+    | 'TICKET_EXPIRED'
     | 'QUEUE_RECALCULATED'
     | 'QUEUE_UPDATED'
-    | 'EMERGENCY_HALT';
+    | 'QUEUE_RESET'
+    | 'EMERGENCY_HALT'
+    | 'APPOINTMENT_CONFIRMED'
+    | 'STAFF_ABSENCE_RECOVERED';
   salonId: string;
   ticket?: QueueTicket;
+  tickets?: QueueTicket[];
   activeQueueCount?: number;
+  expiredCount?: number;
+  carriedOverCount?: number;
+  targetStylistId?: string;
+  targetStylistName?: string;
   timestamp: string;
 }
 
@@ -681,6 +708,7 @@ export interface Appointment {
   rescheduledFromId?: string | null;
   payoutId?: string | null;
   settledAt?: Date | string | null;
+  linkedTicketId?: string | null;
   createdAt?: Date | string;
   updatedAt?: Date | string;
 }

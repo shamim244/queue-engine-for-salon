@@ -10,6 +10,8 @@ export interface CacheAdapter {
   isAvailable(): boolean;
   get<T>(key: string): Promise<T | null>;
   set(key: string, value: any, ttlSeconds?: number): Promise<void>;
+  setNx(key: string, value: any, ttlSeconds?: number): Promise<boolean>;
+  incrWithTtl(key: string, ttlSeconds: number): Promise<number>;
   del(key: string): Promise<void>;
   delPattern(pattern: string): Promise<void>;
   clear(): Promise<void>;
@@ -75,6 +77,30 @@ export class InMemoryCacheAdapter implements CacheAdapter {
     const now = Date.now();
     const expiresAt = ttlSeconds && ttlSeconds > 0 ? now + ttlSeconds * 1000 : null;
     this.store.set(key, { value, expiresAt, savedAt: now });
+  }
+
+  async setNx(key: string, value: any, ttlSeconds?: number): Promise<boolean> {
+    const now = Date.now();
+    const existing = this.store.get(key);
+    if (existing && (existing.expiresAt === null || now <= existing.expiresAt)) {
+      return false;
+    }
+    const expiresAt = ttlSeconds && ttlSeconds > 0 ? now + ttlSeconds * 1000 : null;
+    this.store.set(key, { value, expiresAt, savedAt: now });
+    return true;
+  }
+
+  async incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
+    const now = Date.now();
+    const existing = this.store.get(key);
+    const isValid = existing && (existing.expiresAt === null || now <= existing.expiresAt);
+    const currentVal = isValid ? Number(existing.value) : 0;
+    const nextVal = (Number.isFinite(currentVal) ? currentVal : 0) + 1;
+    const expiresAt = isValid && existing?.expiresAt !== null
+      ? existing.expiresAt
+      : (ttlSeconds > 0 ? now + ttlSeconds * 1000 : null);
+    this.store.set(key, { value: nextVal, expiresAt, savedAt: now });
+    return nextVal;
   }
 
   async del(key: string): Promise<void> {
@@ -202,6 +228,38 @@ export class RedisCacheAdapter implements CacheAdapter {
     }
   }
 
+  async setNx(key: string, value: any, ttlSeconds?: number): Promise<boolean> {
+    if (!this.isAvailable() || !this.client) {
+      throw new Error('Redis unavailable');
+    }
+    try {
+      const payload = JSON.stringify(value);
+      const res = ttlSeconds && ttlSeconds > 0
+        ? await this.client.set(key, payload, 'EX', ttlSeconds, 'NX')
+        : await this.client.set(key, payload, 'NX');
+      return res === 'OK';
+    } catch (err) {
+      this.isConnected = false;
+      throw err;
+    }
+  }
+
+  async incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
+    if (!this.isAvailable() || !this.client) {
+      throw new Error('Redis unavailable');
+    }
+    try {
+      const val = await this.client.incr(key);
+      if (val === 1 && ttlSeconds > 0) {
+        await this.client.expire(key, ttlSeconds);
+      }
+      return val;
+    } catch (err) {
+      this.isConnected = false;
+      throw err;
+    }
+  }
+
   async del(key: string): Promise<void> {
     if (!this.isAvailable() || !this.client) return;
     try {
@@ -214,9 +272,19 @@ export class RedisCacheAdapter implements CacheAdapter {
   async delPattern(pattern: string): Promise<void> {
     if (!this.isAvailable() || !this.client) return;
     try {
-      const keys = await this.client.keys(pattern);
-      if (keys && keys.length > 0) {
-        await this.client.del(...keys);
+      const stream = this.client.scanStream({ match: pattern, count: 100 });
+      const pendingDeletes: Promise<number>[] = [];
+      await new Promise<void>((resolve, reject) => {
+        stream.on('data', (keys: string[]) => {
+          if (Array.isArray(keys) && keys.length > 0) {
+            pendingDeletes.push(this.client!.del(...keys));
+          }
+        });
+        stream.on('end', () => resolve());
+        stream.on('error', (err) => reject(err));
+      });
+      if (pendingDeletes.length > 0) {
+        await Promise.all(pendingDeletes);
       }
     } catch {
       this.isConnected = false;
@@ -296,6 +364,10 @@ export class CentralizedCacheManager {
     return this.inMemoryFallback.get<T>(key);
   }
 
+  isRedisAvailable(): boolean {
+    return this.getActiveAdapter().name === 'REDIS';
+  }
+
   async set(key: string, value: any, ttlSeconds?: number): Promise<void> {
     this.stats.sets++;
     // Write to in-memory store immediately
@@ -306,6 +378,30 @@ export class CentralizedCacheManager {
     if (active !== this.inMemoryFallback) {
       await active.set(key, value, ttlSeconds).catch(() => {});
     }
+  }
+
+  async setNx(key: string, value: any, ttlSeconds?: number): Promise<boolean> {
+    const active = this.getActiveAdapter();
+    if (active !== this.inMemoryFallback) {
+      try {
+        return await active.setNx(key, value, ttlSeconds);
+      } catch {
+        // Fallback to local memory when Redis disconnects mid-operation
+      }
+    }
+    return this.inMemoryFallback.setNx(key, value, ttlSeconds);
+  }
+
+  async incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
+    const active = this.getActiveAdapter();
+    if (active !== this.inMemoryFallback) {
+      try {
+        return await active.incrWithTtl(key, ttlSeconds);
+      } catch {
+        // Fallback to local memory when Redis disconnects mid-operation
+      }
+    }
+    return this.inMemoryFallback.incrWithTtl(key, ttlSeconds);
   }
 
   async del(key: string): Promise<void> {

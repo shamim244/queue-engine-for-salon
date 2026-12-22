@@ -682,6 +682,7 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
         t.Object({
           cutoffHours: t.Optional(t.Number()),
           salonId: t.Optional(t.String()),
+          force: t.Optional(t.Boolean()),
         })
       ),
     }

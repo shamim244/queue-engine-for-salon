@@ -3,6 +3,16 @@ import type { Salon, Organization, OnboardSalonPayload } from '../../engine/type
 import { memoryStore, salonCache, CACHE_TTL_MS, invalidateSalonCache } from './store';
 import { cacheService } from '../../cache/cache.service';
 import { organizationRepo } from './organization.repo';
+import { DEFAULT_TIMEZONE, DEFAULT_CLOSING_TIME } from '../../utils/timezone';
+
+function registerSalonWsAlias(id: string, slug: string) {
+  if (!id || !slug) return;
+  import('../../websocket/hub')
+    .then(({ websocketHub }) => {
+      websocketHub.registerAlias(id, slug);
+    })
+    .catch(() => {});
+}
 
 export const salonRepo = {
   invalidateSalonCache,
@@ -60,6 +70,9 @@ export const salonRepo = {
             loyaltyReferrerBonus: salonRow.loyalty_referrer_bonus !== undefined && salonRow.loyalty_referrer_bonus !== null ? Number(salonRow.loyalty_referrer_bonus) : 50,
             loyaltyRefereeDiscount: salonRow.loyalty_referee_discount !== undefined && salonRow.loyalty_referee_discount !== null ? Number(salonRow.loyalty_referee_discount) : 50,
             loyaltyRewardDescription: salonRow.loyalty_reward_description || 'Free Haircut or Beard Grooming',
+            timezone: salonRow.timezone || DEFAULT_TIMEZONE,
+            closingTime: salonRow.closing_time || DEFAULT_CLOSING_TIME,
+            autoExpireEnabled: salonRow.auto_expire_enabled !== undefined && salonRow.auto_expire_enabled !== null ? Boolean(salonRow.auto_expire_enabled) : true,
             createdAt: salonRow.created_at,
             stylists: stylistRows.map((r: any) => ({
               id: r.id,
@@ -86,6 +99,10 @@ export const salonRepo = {
         }
 
         if (salon) {
+          if (!salon.timezone) salon.timezone = DEFAULT_TIMEZONE;
+          if (!salon.closingTime) salon.closingTime = DEFAULT_CLOSING_TIME;
+          if (salon.autoExpireEnabled === undefined) salon.autoExpireEnabled = true;
+          registerSalonWsAlias(salon.id, salon.slug);
           const cloned = JSON.parse(JSON.stringify(salon));
           salonCache.set(salon.slug, { salon: cloned, cachedAt: Date.now() });
           salonCache.set(salon.id, { salon: cloned, cachedAt: Date.now() });
@@ -131,6 +148,9 @@ export const salonRepo = {
     countryCode?: string;
     address?: string;
     upiPaymentId?: string;
+    timezone?: string;
+    closingTime?: string;
+    autoExpireEnabled?: boolean;
     stylists?: { name: string; phone?: string; avgDurationMinutes?: number }[];
     services?: { name: string; basePrice: number; estimatedDurationMinutes: number; isAddOn?: boolean; icon?: string }[];
   }): Promise<Salon> {
@@ -162,6 +182,9 @@ export const salonRepo = {
       currency: params.currency || 'INR',
       address: params.address,
       upiPaymentId: params.upiPaymentId,
+      timezone: params.timezone || DEFAULT_TIMEZONE,
+      closingTime: params.closingTime || DEFAULT_CLOSING_TIME,
+      autoExpireEnabled: params.autoExpireEnabled !== undefined ? Boolean(params.autoExpireEnabled) : true,
       createdAt: new Date(),
       stylists: [],
       services: [],
@@ -218,9 +241,23 @@ export const salonRepo = {
     if (isMySqlConnected) {
       const db = getDb();
       await db.query(
-        `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [newSalon.id, newSalon.organizationId || null, newSalon.name, newSalon.slug, newSalon.phone, newSalon.operatingMode, newSalon.countryCode, newSalon.currency, newSalon.address || null, newSalon.upiPaymentId || null]
+        `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id, timezone, closing_time, auto_expire_enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          newSalon.id,
+          newSalon.organizationId || null,
+          newSalon.name,
+          newSalon.slug,
+          newSalon.phone,
+          newSalon.operatingMode,
+          newSalon.countryCode,
+          newSalon.currency,
+          newSalon.address || null,
+          newSalon.upiPaymentId || null,
+          newSalon.timezone || DEFAULT_TIMEZONE,
+          newSalon.closingTime || DEFAULT_CLOSING_TIME,
+          newSalon.autoExpireEnabled !== false,
+        ]
       );
 
       for (const st of newSalon.stylists) {
@@ -240,6 +277,7 @@ export const salonRepo = {
       }
     }
 
+    registerSalonWsAlias(newSalon.id, newSalon.slug);
     await this.invalidateSalonCache(newSalon.id);
     await this.invalidateSalonCache(newSalon.slug);
     return newSalon;
@@ -291,6 +329,9 @@ export const salonRepo = {
     loyaltyReferrerBonus?: number;
     loyaltyRefereeDiscount?: number;
     loyaltyRewardDescription?: string;
+    timezone?: string;
+    closingTime?: string;
+    autoExpireEnabled?: boolean;
   }): Promise<Salon | null> {
     const salon = (await this.getSalonById(salonId, { skipCache: true })) || (await this.getAllSalons()).find((s) => s.id === salonId || s.slug === salonId);
     if (!salon) return null;
@@ -325,6 +366,9 @@ export const salonRepo = {
     if (updates.loyaltyReferrerBonus !== undefined) salon.loyaltyReferrerBonus = Number(updates.loyaltyReferrerBonus);
     if (updates.loyaltyRefereeDiscount !== undefined) salon.loyaltyRefereeDiscount = Number(updates.loyaltyRefereeDiscount);
     if (updates.loyaltyRewardDescription !== undefined) salon.loyaltyRewardDescription = updates.loyaltyRewardDescription.trim();
+    if (updates.timezone !== undefined) salon.timezone = updates.timezone.trim() || DEFAULT_TIMEZONE;
+    if (updates.closingTime !== undefined) salon.closingTime = updates.closingTime.trim() || DEFAULT_CLOSING_TIME;
+    if (updates.autoExpireEnabled !== undefined) salon.autoExpireEnabled = Boolean(updates.autoExpireEnabled);
 
     memoryStore.salons.set(salon.id, salon);
     memoryStore.salons.set(salon.slug, salon);
@@ -338,7 +382,8 @@ export const salonRepo = {
              instagram_handle = ?, operating_hours = ?, amenities = ?, announcement = ?, announcement_active = ?,
              wifi_ssid = ?, wifi_password = ?, enable_lounge_wifi = ?, enable_screen_wake_lock = ?,
              loyalty_enabled = ?, loyalty_stamp_goal = ?, loyalty_referrer_bonus = ?, loyalty_referee_discount = ?, loyalty_reward_description = ?,
-             loyalty_reward_service_id = ?, loyalty_reward_service_name = ?, loyalty_cooldown_hours = ?, loyalty_voucher_validity_days = ?
+             loyalty_reward_service_id = ?, loyalty_reward_service_name = ?, loyalty_cooldown_hours = ?, loyalty_voucher_validity_days = ?,
+             timezone = ?, closing_time = ?, auto_expire_enabled = ?
          WHERE id = ?`,
         [
           salon.name,
@@ -369,6 +414,9 @@ export const salonRepo = {
           salon.loyaltyRewardServiceName || null,
           salon.loyaltyCooldownHours ?? 4,
           salon.loyaltyVoucherValidityDays ?? 90,
+          salon.timezone || DEFAULT_TIMEZONE,
+          salon.closingTime || DEFAULT_CLOSING_TIME,
+          salon.autoExpireEnabled !== false ? 1 : 0,
           salon.id,
         ]
       );

@@ -92,16 +92,30 @@ export const repository = {
     serviceRepo.updateService(serviceId, updates),
 
   // Queue & Tickets
-  getNextTicketNumber: (salonId: string) => queueRepo.getNextTicketNumber(salonId),
+  getNextTicketNumber: (salonId: string, salonDate?: string) => queueRepo.getNextTicketNumber(salonId, salonDate),
   createTicket: (ticket: Parameters<typeof queueRepo.createTicket>[0]) => queueRepo.createTicket(ticket),
-  getActiveTickets: (salonId: string) => queueRepo.getActiveTickets(salonId),
+  findActiveDuplicateTicket: (salonId: string, identity: Parameters<typeof queueRepo.findActiveDuplicateTicket>[1]) =>
+    queueRepo.findActiveDuplicateTicket(salonId, identity),
+  getActiveTicketsByCustomer: (identity: Parameters<typeof queueRepo.getActiveTicketsByCustomer>[0]) =>
+    queueRepo.getActiveTicketsByCustomer(identity),
+  getActiveTickets: (salonId: string, options?: Parameters<typeof queueRepo.getActiveTickets>[1]) =>
+    queueRepo.getActiveTickets(salonId, options),
   getTicketById: (ticketId: string) => queueRepo.getTicketById(ticketId),
-  getTicketsByCustomer: (phone: string) => queueRepo.getTicketsByCustomer(phone),
+  getTicketsByCustomer: (phone: string, options?: Parameters<typeof queueRepo.getTicketsByCustomer>[1]) =>
+    queueRepo.getTicketsByCustomer(phone, options),
   updateTicketStatus: (
     ticketId: string,
     status: Parameters<typeof queueRepo.updateTicketStatus>[1],
     metadata?: Parameters<typeof queueRepo.updateTicketStatus>[2]
   ) => queueRepo.updateTicketStatus(ticketId, status, metadata),
+  updateTicketDoNotExpire: (
+    ticketId: string,
+    params: Parameters<typeof queueRepo.updateTicketDoNotExpire>[1]
+  ) => queueRepo.updateTicketDoNotExpire(ticketId, params),
+  expireOverdueTicketsInStore: (params?: Parameters<typeof queueRepo.expireOverdueTicketsInStore>[0]) =>
+    queueRepo.expireOverdueTicketsInStore(params),
+  resetMidnightQueueInStore: (params: Parameters<typeof queueRepo.resetMidnightQueueInStore>[0]) =>
+    queueRepo.resetMidnightQueueInStore(params),
   updateTicketStylist: (ticketId: string, stylistId: string | null) =>
     queueRepo.updateTicketStylist(ticketId, stylistId),
   updateTicketServices: (

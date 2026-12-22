@@ -540,6 +540,9 @@ export function seedDemoData() {
     ],
     announcement: '',
     announcementActive: false,
+    timezone: 'Asia/Kolkata',
+    closingTime: '23:59',
+    autoExpireEnabled: true,
     createdAt: new Date(),
     stylists: [],
     services: [],
@@ -639,10 +642,24 @@ export async function syncDemoToMySql(salons: Salon[]) {
 
   for (const salon of salons) {
     await db.query(
-      `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE name=VALUES(name), organization_id=VALUES(organization_id), operating_mode=VALUES(operating_mode)`,
-      [salon.id, salon.organizationId || null, salon.name, salon.slug, salon.phone, salon.operatingMode || null, salon.countryCode, salon.currency, salon.address || null, salon.upiPaymentId || null]
+      `INSERT INTO salons (id, organization_id, name, slug, phone, operating_mode, country_code, currency, address, upi_payment_id, timezone, closing_time, auto_expire_enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE name=VALUES(name), organization_id=VALUES(organization_id), operating_mode=VALUES(operating_mode), timezone=VALUES(timezone), closing_time=VALUES(closing_time), auto_expire_enabled=VALUES(auto_expire_enabled)`,
+      [
+        salon.id,
+        salon.organizationId || null,
+        salon.name,
+        salon.slug,
+        salon.phone,
+        salon.operatingMode || null,
+        salon.countryCode,
+        salon.currency,
+        salon.address || null,
+        salon.upiPaymentId || null,
+        salon.timezone || 'Asia/Kolkata',
+        salon.closingTime || '23:59',
+        salon.autoExpireEnabled !== false,
+      ]
     );
 
     for (const st of salon.stylists) {

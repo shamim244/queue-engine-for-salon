@@ -1,4 +1,5 @@
 import type { QueueTicket, Stylist, Appointment } from './types';
+import { getSalonNow, DEFAULT_TIMEZONE } from '../utils/timezone';
 
 export interface CalculatedWaitTime {
   estimatedMinutes: number;
@@ -27,17 +28,18 @@ export function calculateWaitTimes(
   tickets: QueueTicket[],
   stylists: Stylist[],
   appointments?: Appointment[],
-  currentTime?: Date
+  currentTime?: Date,
+  timeZone?: string
 ): Map<string, CalculatedWaitTime> {
   const result = new Map<string, CalculatedWaitTime>();
   const now = currentTime || new Date();
+  const effectiveTimeZone =
+    timeZone ??
+    (currentTime ? Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_TIMEZONE : DEFAULT_TIMEZONE);
 
-  // Local date string YYYY-MM-DD
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const todayDateStr = `${year}-${month}-${day}`;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const salonNow = getSalonNow(effectiveTimeZone, now);
+  const todayDateStr = salonNow.dateStr;
+  const nowMinutes = salonNow.minutesOfDay;
 
   // 1. Separate ticket groups
   const inChairTickets = tickets.filter((t) => t.status === 'IN_CHAIR' || t.status === 'IN_SERVICE');
@@ -73,7 +75,10 @@ export function calculateWaitTimes(
     for (const stylist of activeStylists) {
       const inChairTicket = inChairTickets.find((t) => t.stylistId === stylist.id);
       const inChairAppt = (appointments || []).find(
-        (a) => a.stylistId === stylist.id && a.status === 'IN_CHAIR'
+        (a) =>
+          a.stylistId === stylist.id &&
+          a.status === 'IN_CHAIR' &&
+          (!a.linkedTicketId || !tickets.some((t) => t.id === a.linkedTicketId))
       );
       const summoned = summonedTickets.find((t) => t.stylistId === stylist.id);
 
@@ -138,7 +143,10 @@ export function calculateWaitTimes(
   }
 
   // 3. Interleave confirmed appointments onto stylist timelines
+  const ticketIdSet = new Set(tickets.map((t) => t.id));
   const validAppointments = (appointments || []).filter((appt) => {
+    // Skip appointments already bridged onto live queue_tickets to prevent double-counting
+    if (appt.linkedTicketId && ticketIdSet.has(appt.linkedTicketId)) return false;
     // Only today's active appointments
     if (appt.scheduledDate !== todayDateStr) return false;
     if (appt.status !== 'CONFIRMED' && appt.status !== 'CHECKED_IN') return false;

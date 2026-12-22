@@ -6,7 +6,28 @@ import { selectNextTicketCandidate } from './routing';
 import { validateTicketTransition } from './state-machine';
 import { jobQueue } from '../worker/job-queue';
 import { registerNotificationHandler } from '../worker/handlers/notification.handler';
+import { cacheService } from '../cache/cache.service';
+import { TERMINAL_QUEUE_STATUSES } from '../db/repositories/queue.repo';
+import { parseAndValidateMobile } from '../security/phone-validator';
+import {
+  DEFAULT_CLOSING_TIME,
+  DEFAULT_TIMEZONE,
+  computeTicketExpiryUtc,
+  getSalonBusinessDate,
+  getSalonNow,
+} from '../utils/timezone';
 import type { QueueTicket, TicketSource, PaymentStatus, Appointment } from './types';
+
+async function resolveSalonSlug(salonId: string): Promise<string | undefined> {
+  try {
+    const salon = await repository.getSalonById(salonId);
+    if (salon) {
+      websocketHub.registerAlias(salon.id, salon.slug);
+      return salon.slug;
+    }
+  } catch {}
+  return undefined;
+}
 
 // Ensure standard background workers are registered
 registerNotificationHandler();
@@ -23,19 +44,101 @@ const pendingRecalculations = new Map<
 >();
 
 export const queueEngine = {
+  // 0. Lazy Same-Day Expiry Sweep (45s Redis-throttled per salon unless forced; zero server loops)
+  async expireOverdueTickets(
+    salonId?: string,
+    options?: { force?: boolean; now?: Date }
+  ): Promise<{
+    expiredCount: number;
+    expiredTickets: QueueTicket[];
+    affectedSalonIds: string[];
+  }> {
+    const sweepKey = salonId ? `queue:expiry_sweep:${salonId}` : 'queue:expiry_sweep:all';
+    if (!options?.force) {
+      const acquired = await cacheService.setNx(sweepKey, '1', 45).catch(() => true);
+      if (!acquired) {
+        return { expiredCount: 0, expiredTickets: [], affectedSalonIds: [] };
+      }
+    }
+
+    const { expiredTickets, affectedSalonIds } = await repository.expireOverdueTicketsInStore({
+      salonId,
+      now: options?.now,
+    });
+
+    if (expiredTickets.length === 0) {
+      return { expiredCount: 0, expiredTickets: [], affectedSalonIds: [] };
+    }
+
+    const nowIso = new Date().toISOString();
+    for (const sId of affectedSalonIds) {
+      const remaining = await this.recalculateQueue(sId, { skipExpiry: true }).catch(() => []);
+      const slug = await resolveSalonSlug(sId);
+
+      for (const expiredTicket of expiredTickets) {
+        if (expiredTicket.salonId !== sId) continue;
+        websocketHub.broadcastToSalon(
+          sId,
+          {
+            type: 'TICKET_EXPIRED',
+            salonId: sId,
+            ticket: expiredTicket,
+            activeQueueCount: remaining.length,
+            timestamp: nowIso,
+          },
+          slug
+        );
+      }
+
+      websocketHub.broadcastToSalon(
+        sId,
+        {
+          type: 'QUEUE_UPDATED',
+          salonId: sId,
+          tickets: remaining,
+          activeQueueCount: remaining.length,
+          timestamp: nowIso,
+        },
+        slug
+      );
+    }
+
+    return {
+      expiredCount: expiredTickets.length,
+      expiredTickets,
+      affectedSalonIds,
+    };
+  },
+
   // 1. Customer Self-Check-in via Door QR
   async checkIn(params: {
     salonSlug: string;
     customerName: string;
-    customerPhone: string;
+    customerPhone?: string | null;
+    customerId?: string | null;
     serviceId: string;
     addOnIds?: string[];
     stylistId?: string | null;
     source?: TicketSource;
     couponCode?: string;
+    doNotExpire?: boolean;
+    doNotExpireBy?: string | null;
+    doNotExpireReason?: string | null;
+    salonDate?: string | null;
+    expiresAt?: string | null;
+    appointmentId?: string | null;
+    notes?: string | null;
+    groomingTags?: string[];
   }): Promise<QueueTicket> {
     const salon = await repository.getSalonBySlug(params.salonSlug);
     if (!salon) throw new Error('Salon not found');
+
+    websocketHub.registerAlias(salon.id, salon.slug);
+    await this.expireOverdueTickets(salon.id).catch(() => {});
+
+    const rawPhone = typeof params.customerPhone === 'string' ? params.customerPhone.trim() : '';
+    const parsedPhone = rawPhone ? parseAndValidateMobile(rawPhone) : null;
+    const normalizedPhone = parsedPhone?.isValid && parsedPhone.normalizedPhone ? parsedPhone.normalizedPhone : rawPhone;
 
     const service = salon.services.find((s) => s.id === params.serviceId);
     if (!service) throw new Error('Selected service not found');
@@ -86,7 +189,7 @@ export const queueEngine = {
           targetType: 'SALON_SERVICE',
           orderAmount: totalPrice,
           salonId: salon.id,
-          userId: params.customerPhone ? params.customerPhone.trim() : undefined,
+          userId: normalizedPhone || undefined,
         });
 
         if (couponResult.valid && couponResult.coupon) {
@@ -113,16 +216,34 @@ export const queueEngine = {
       }
     }
 
-    const ticketNumber = await repository.getNextTicketNumber(salon.id);
+    const now = new Date();
+    const salonTimezone = salon.timezone || DEFAULT_TIMEZONE;
+    const salonClosingTime = salon.closingTime || DEFAULT_CLOSING_TIME;
+    const salonDate = params.salonDate || getSalonBusinessDate(salonTimezone, now);
+    const expiresAt = params.doNotExpire
+      ? null
+      : params.expiresAt !== undefined
+        ? params.expiresAt
+        : salon.autoExpireEnabled === false
+          ? null
+          : computeTicketExpiryUtc({
+              timezone: salonTimezone,
+              closingTime: salonClosingTime,
+              now,
+              businessDate: salonDate,
+            });
+
+    const ticketNumber = await repository.getNextTicketNumber(salon.id, salonDate);
     const ticketId = 'tkt-' + Math.random().toString(36).substring(2, 9);
 
     const ticket: QueueTicket = {
       id: ticketId,
       salonId: salon.id,
+      customerId: params.customerId || null,
       stylistId: params.stylistId || null,
       ticketNumber,
-      customerName: params.customerName.trim(),
-      customerPhone: params.customerPhone.trim(),
+      customerName: (params.customerName || 'Walk-in Client').trim(),
+      customerPhone: normalizedPhone,
       serviceId: service.id,
       serviceName: service.name,
       selectedAddOns,
@@ -131,7 +252,7 @@ export const queueEngine = {
       status: 'WAITING',
       source: params.source || 'QR_SCAN',
       estimatedWaitMinutes: 0,
-      checkInTime: new Date().toISOString(),
+      checkInTime: now.toISOString(),
       paymentStatus: 'PENDING',
       positionInQueue: 1,
       couponCode,
@@ -140,6 +261,17 @@ export const queueEngine = {
       couponDiscountType,
       couponDiscountValue,
       couponMaxDiscount,
+      notes: params.notes ?? null,
+      groomingTags: params.groomingTags ?? [],
+      expiresAt,
+      expiredAt: null,
+      doNotExpire: Boolean(params.doNotExpire),
+      doNotExpireBy: params.doNotExpire ? (params.doNotExpireBy ?? null) : null,
+      doNotExpireAt: params.doNotExpire ? now.toISOString() : null,
+      doNotExpireReason: params.doNotExpire ? (params.doNotExpireReason ?? null) : null,
+      carryOverCount: 0,
+      salonDate,
+      appointmentId: params.appointmentId ?? null,
     };
 
     try {
@@ -175,13 +307,17 @@ export const queueEngine = {
       ).then(() => jobQueue.processNextJob().catch(() => {}));
     }
 
-    websocketHub.broadcastToSalon(salon.id, {
-      type: 'TICKET_CREATED',
-      salonId: salon.id,
-      ticket: updatedTicket,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      salon.id,
+      {
+        type: 'TICKET_CREATED',
+        salonId: salon.id,
+        ticket: updatedTicket,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon.slug
+    );
 
     return updatedTicket;
   },
@@ -218,7 +354,9 @@ export const queueEngine = {
     const excludeTicketId = typeof options === 'string' ? options : options?.excludeTicketId;
     const preferWaiting = typeof options === 'object' ? options?.preferWaiting : false;
 
-    const rawActive = await repository.getActiveTickets(salonId);
+    await this.expireOverdueTickets(salonId).catch(() => {});
+
+    const rawActive = await repository.getActiveTickets(salonId, { skipExpiry: true });
     const activeTickets = excludeTicketId ? rawActive.filter((t) => t.id !== excludeTicketId) : rawActive;
     
     const nextTicket = selectNextTicketCandidate(rawActive, stylistId, {
@@ -272,15 +410,23 @@ export const queueEngine = {
       ).then(() => jobQueue.processNextJob().catch(() => {}));
     }
 
-    const activeRemaining = await this.recalculateQueue(salonId);
+    if (salon) {
+      websocketHub.registerAlias(salon.id, salon.slug);
+    }
 
-    websocketHub.broadcastToSalon(salonId, {
-      type: 'TICKET_SUMMONED',
+    const activeRemaining = await this.recalculateQueue(salonId, { skipExpiry: true });
+
+    websocketHub.broadcastToSalon(
       salonId,
-      ticket: updated,
-      activeQueueCount: activeRemaining.length,
-      timestamp: new Date().toISOString(),
-    });
+      {
+        type: 'TICKET_SUMMONED',
+        salonId,
+        ticket: updated,
+        activeQueueCount: activeRemaining.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon?.slug
+    );
 
     return updated;
   },
@@ -318,15 +464,23 @@ export const queueEngine = {
 
     if (!updated) return null;
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    if (salon) {
+      websocketHub.registerAlias(salon.id, salon.slug);
+    }
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_SEATED',
-      salonId: ticket.salonId,
-      ticket: updated,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_SEATED',
+        salonId: ticket.salonId,
+        ticket: updated,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon?.slug
+    );
 
     return updated;
   },
@@ -443,15 +597,20 @@ export const queueEngine = {
       }
     }
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+    const slug = await resolveSalonSlug(ticket.salonId);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_COMPLETED',
-      salonId: ticket.salonId,
-      ticket: updated,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_COMPLETED',
+        salonId: ticket.salonId,
+        ticket: updated,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return updated;
   },
@@ -486,15 +645,20 @@ export const queueEngine = {
       ).then(() => jobQueue.processNextJob().catch(() => {}));
     }
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+    if (salon) websocketHub.registerAlias(salon.id, salon.slug);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_SOFT_BUMPED',
-      salonId: ticket.salonId,
-      ticket: updated,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_SOFT_BUMPED',
+        salonId: ticket.salonId,
+        ticket: updated,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon?.slug
+    );
 
     return updated;
   },
@@ -554,15 +718,20 @@ export const queueEngine = {
       });
     }
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+    if (salon) websocketHub.registerAlias(salon.id, salon.slug);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_SUMMONED',
-      salonId: ticket.salonId,
-      ticket: updated,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_SUMMONED',
+        salonId: ticket.salonId,
+        ticket: updated,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon?.slug
+    );
 
     return updated;
   },
@@ -572,7 +741,7 @@ export const queueEngine = {
     const ticket = await repository.getTicketById(ticketId);
     if (!ticket) return null;
 
-    if (ticket.status === 'CANCELLED' || ticket.status === 'COMPLETED' || ticket.status === 'NO_SHOW') {
+    if (TERMINAL_QUEUE_STATUSES.includes(ticket.status)) {
       return ticket;
     }
 
@@ -585,15 +754,20 @@ export const queueEngine = {
     });
     if (!updated) return null;
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+    const slug = await resolveSalonSlug(ticket.salonId);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_CANCELLED',
-      salonId: ticket.salonId,
-      ticket: updated,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_CANCELLED',
+        salonId: ticket.salonId,
+        ticket: updated,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return updated;
   },
@@ -625,17 +799,22 @@ export const queueEngine = {
     }
 
     // Recalculate wait times and queue positions for the salon
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
     const refreshed = activeTickets.find((t) => t.id === ticketId) || updated;
+    const slug = await resolveSalonSlug(ticket.salonId);
 
     // Broadcast WebSocket update so live TV, station desks, and customer pocket tickets refresh immediately
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_UPDATED',
-      salonId: ticket.salonId,
-      ticket: refreshed,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_UPDATED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return refreshed;
   },
@@ -652,7 +831,7 @@ export const queueEngine = {
       throw new Error('Ticket not found');
     }
 
-    if (ticket.status === 'COMPLETED' || ticket.status === 'CANCELLED') {
+    if (TERMINAL_QUEUE_STATUSES.includes(ticket.status)) {
       throw new Error(`Cannot transfer ticket with status: ${ticket.status}`);
     }
 
@@ -684,27 +863,36 @@ export const queueEngine = {
     }
 
     // Recalculate wait times and queue positions
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
     const refreshed = activeTickets.find((t) => t.id === ticketId) || updated;
+    if (salon) websocketHub.registerAlias(salon.id, salon.slug);
 
     // Real-time WebSocket dispatch to all station desks, mirror TVs, and pocket trackers
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_TRANSFERRED',
-      salonId: ticket.salonId,
-      ticket: refreshed,
-      targetStylistId,
-      targetStylistName: targetStylist.name,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_TRANSFERRED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        targetStylistId,
+        targetStylistName: targetStylist.name,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon?.slug
+    );
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'QUEUE_UPDATED',
-      salonId: ticket.salonId,
-      tickets: activeTickets,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'QUEUE_UPDATED',
+        salonId: ticket.salonId,
+        tickets: activeTickets,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon?.slug
+    );
 
     return refreshed;
   },
@@ -726,16 +914,21 @@ export const queueEngine = {
     }
 
     // Recalculate wait times (excluding this paused customer from blocking active lines)
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
     const refreshed = activeTickets.find((t) => t.id === ticketId) || updated;
+    const slug = await resolveSalonSlug(ticket.salonId);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_PAUSED',
-      salonId: ticket.salonId,
-      ticket: refreshed,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_PAUSED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return refreshed;
   },
@@ -757,16 +950,21 @@ export const queueEngine = {
       throw new Error('Failed to restore ticket status to WAITING');
     }
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
     const refreshed = activeTickets.find((t) => t.id === ticketId) || updated;
+    const slug = await resolveSalonSlug(ticket.salonId);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_RESUMED',
-      salonId: ticket.salonId,
-      ticket: refreshed,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_RESUMED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return refreshed;
   },
@@ -785,15 +983,20 @@ export const queueEngine = {
       throw new Error('Failed to mark ticket as NO_SHOW');
     }
 
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
+    const slug = await resolveSalonSlug(ticket.salonId);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_CANCELLED',
-      salonId: ticket.salonId,
-      ticket: updated,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_CANCELLED',
+        salonId: ticket.salonId,
+        ticket: updated,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return updated;
   },
@@ -912,17 +1115,22 @@ export const queueEngine = {
     }
 
     // Recalculate wait times for all downstream active clients in salon
-    const activeTickets = await this.recalculateQueue(ticket.salonId);
+    const activeTickets = await this.recalculateQueue(ticket.salonId, { skipExpiry: true });
     const refreshed = activeTickets.find((t) => t.id === ticketId) || updated;
+    websocketHub.registerAlias(salon.id, salon.slug);
 
     // Broadcast WebSocket update to station desk, waiting lounge TV, and customer pocket tickets
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_UPDATED',
-      salonId: ticket.salonId,
-      ticket: refreshed,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_UPDATED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      salon.slug
+    );
 
     return refreshed;
   },
@@ -946,20 +1154,144 @@ export const queueEngine = {
 
     const activeTickets = await repository.getActiveTickets(ticket.salonId);
     const refreshed = activeTickets.find((t) => t.id === ticketId) || updated;
+    const slug = await resolveSalonSlug(ticket.salonId);
 
-    websocketHub.broadcastToSalon(ticket.salonId, {
-      type: 'TICKET_UPDATED',
-      salonId: ticket.salonId,
-      ticket: refreshed,
-      activeQueueCount: activeTickets.length,
-      timestamp: new Date().toISOString(),
-    });
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_UPDATED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        activeQueueCount: activeTickets.length,
+        timestamp: new Date().toISOString(),
+      },
+      slug
+    );
 
     return refreshed;
   },
 
+  // 8.95 Staff/Owner "Do Not Expire" Override
+  async setTicketDoNotExpire(params: {
+    ticketId: string;
+    doNotExpire: boolean;
+    actorId: string;
+    reason?: string | null;
+  }): Promise<QueueTicket> {
+    const ticket = await repository.getTicketById(params.ticketId);
+    if (!ticket) {
+      throw new Error('Ticket not found');
+    }
+
+    if (TERMINAL_QUEUE_STATUSES.includes(ticket.status)) {
+      throw new Error(`Cannot change expiry lock for ticket in terminal status: ${ticket.status}`);
+    }
+
+    const salon = await repository.getSalonById(ticket.salonId);
+    const now = new Date();
+    const tz = salon?.timezone || DEFAULT_TIMEZONE;
+    const closingTime = salon?.closingTime || DEFAULT_CLOSING_TIME;
+
+    let nextExpiresAt = ticket.expiresAt ?? null;
+    let nextSalonDate = ticket.salonDate ?? null;
+
+    if (!params.doNotExpire) {
+      const existingExpMs = nextExpiresAt ? Date.parse(nextExpiresAt) : NaN;
+      if (isNaN(existingExpMs) || existingExpMs <= now.getTime()) {
+        // Past-due carry-over ticket unlocked mid-shift stays alive until end of current IST day
+        nextSalonDate = getSalonBusinessDate(tz, now);
+        nextExpiresAt = computeTicketExpiryUtc({
+          timezone: tz,
+          closingTime,
+          now,
+          businessDate: nextSalonDate,
+        });
+      }
+    }
+
+    const updated = await repository.updateTicketDoNotExpire(ticket.id, {
+      doNotExpire: params.doNotExpire,
+      doNotExpireBy: params.actorId,
+      doNotExpireAt: now.toISOString(),
+      doNotExpireReason: params.reason ? params.reason.trim() : null,
+      expiresAt: nextExpiresAt,
+      salonDate: nextSalonDate,
+    });
+
+    if (!updated) {
+      throw new Error('Failed to update ticket do-not-expire lock');
+    }
+
+    await cacheService.del(`queue:expiry_sweep:${ticket.salonId}`).catch(() => {});
+
+    const activeTickets = await repository.getActiveTickets(ticket.salonId, { skipExpiry: true });
+    const refreshed = activeTickets.find((t) => t.id === ticket.id) || updated;
+    if (salon) websocketHub.registerAlias(salon.id, salon.slug);
+
+    websocketHub.broadcastToSalon(
+      ticket.salonId,
+      {
+        type: 'TICKET_UPDATED',
+        salonId: ticket.salonId,
+        ticket: refreshed,
+        activeQueueCount: activeTickets.length,
+        timestamp: now.toISOString(),
+      },
+      salon?.slug
+    );
+
+    return refreshed;
+  },
+
+  // 8.96 Bridge Checked-In Appointment into Live Queue Ticket (with strict appointment isolation)
+  async bridgeAppointmentToQueue(apptId: string): Promise<QueueTicket> {
+    const appt = await repository.getAppointmentById(apptId);
+    if (!appt) {
+      throw new Error('Appointment not found');
+    }
+
+    if (appt.linkedTicketId) {
+      const existing = await repository.getTicketById(appt.linkedTicketId);
+      if (existing) return existing;
+    }
+
+    const salon = await repository.getSalonById(appt.salonId);
+    if (!salon) {
+      throw new Error('Salon not found');
+    }
+
+    const tz = salon.timezone || DEFAULT_TIMEZONE;
+    const closingTime = salon.closingTime || DEFAULT_CLOSING_TIME;
+    const businessDate = appt.scheduledDate || getSalonBusinessDate(tz);
+    const expiresAt =
+      salon.autoExpireEnabled === false
+        ? null
+        : computeTicketExpiryUtc({ timezone: tz, closingTime, businessDate });
+
+    const ticket = await this.checkIn({
+      salonSlug: salon.slug,
+      customerName: appt.customerName,
+      customerPhone: appt.customerPhone,
+      customerId: appt.customerId || null,
+      serviceId: appt.serviceId,
+      stylistId: appt.stylistId,
+      source: 'APPOINTMENT',
+      salonDate: businessDate,
+      expiresAt,
+      appointmentId: appt.id,
+      notes: appt.notes ?? null,
+    });
+
+    await repository.updateAppointment(appt.id, { linkedTicketId: ticket.id });
+    return ticket;
+  },
+
   // 9. Recalculate dynamic wait times for all active tickets (coalesced & micro-batched per salon)
-  async recalculateQueue(salonId: string): Promise<QueueTicket[]> {
+  async recalculateQueue(salonId: string, options?: { skipExpiry?: boolean }): Promise<QueueTicket[]> {
+    if (!options?.skipExpiry) {
+      await this.expireOverdueTickets(salonId).catch(() => {});
+    }
+
     const inFlight = inFlightRecalculations.get(salonId);
     if (!inFlight) {
       const execution = this._executeRecalculateQueue(salonId).finally(() => {
@@ -995,7 +1327,7 @@ export const queueEngine = {
       .then(async () => {
         pendingRecalculations.delete(salonId);
         try {
-          const result = await this.recalculateQueue(salonId);
+          const result = await this.recalculateQueue(salonId, { skipExpiry: true });
           resolvePending(result);
         } catch (err) {
           rejectPending(err);
@@ -1009,17 +1341,17 @@ export const queueEngine = {
     const salon = await repository.getSalonById(salonId);
     if (!salon) return [];
 
+    websocketHub.registerAlias(salon.id, salon.slug);
+
     // Automatically check and forfeit late appointments past 10m grace window without check-in
     await this.checkAppointmentGracePeriod(salonId, undefined, true);
 
-    const activeTickets = await repository.getActiveTickets(salonId);
+    const activeTickets = await repository.getActiveTickets(salonId, { skipExpiry: true });
 
-    // Fetch confirmed, checked-in, and in-chair appointments for today to interleave into wait times
+    // Fetch confirmed, checked-in, and in-chair appointments for today (salon TZ) to interleave into wait times
     const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    const today = `${y}-${m}-${d}`;
+    const tz = salon.timezone || DEFAULT_TIMEZONE;
+    const today = getSalonBusinessDate(tz, now);
 
     let appointments: Appointment[] = [];
     try {
@@ -1032,7 +1364,7 @@ export const queueEngine = {
       console.warn('[QueueEngine] Failed to load appointments for recalculation:', err);
     }
 
-    const calculations = calculateWaitTimes(activeTickets, salon.stylists, appointments, now);
+    const calculations = calculateWaitTimes(activeTickets, salon.stylists, appointments, now, tz);
 
     const updates: Array<{ id: string; estimatedWaitMinutes: number }> = [];
 
@@ -1062,12 +1394,12 @@ export const queueEngine = {
     expiredAppointments: string[];
     autoSummonedTicket: QueueTicket | null;
   }> {
+    const salonForTz = await repository.getSalonById(salonId);
+    const tz = salonForTz?.timezone || DEFAULT_TIMEZONE;
     const now = testCurrentTime || new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    const today = `${y}-${m}-${d}`;
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const salonNow = getSalonNow(tz, now);
+    const today = salonNow.dateStr;
+    const nowMinutes = salonNow.minutesOfDay;
 
     let appointments: Appointment[] = [];
     try {
@@ -1096,9 +1428,9 @@ export const queueEngine = {
         expired.push(appt.id);
 
         // Auto-summon next walk-in ticket
-        const salon = await repository.getSalonById(salonId);
+        const salon = salonForTz || await repository.getSalonById(salonId);
         if (salon && !autoSummoned) {
-          const activeTickets = await repository.getActiveTickets(salonId);
+          const activeTickets = await repository.getActiveTickets(salonId, { skipExpiry: true });
           const waitingTickets = activeTickets.filter(
             (t) => t.status === 'WAITING' || t.status === 'SOFT_BUMPED'
           );

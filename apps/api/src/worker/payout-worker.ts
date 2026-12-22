@@ -1,5 +1,6 @@
 import { repository } from '../db/repository';
 import { jobQueue } from './job-queue';
+import { addDaysToDateStr, DEFAULT_TIMEZONE, getSalonBusinessDate } from '../utils/timezone';
 import type { SalonPayoutRecord, Appointment } from '../engine/types';
 
 export function calculatePayoutSplit(grossAmount: number): {
@@ -36,10 +37,10 @@ export interface DailySettlementOptions {
 export async function runDailySettlement(
   options: DailySettlementOptions = {}
 ): Promise<SalonPayoutRecord[]> {
-  // Default date to yesterday if not specified
+  // Default date to yesterday (IST salon business date) if not specified
   const targetDate =
     options.date ||
-    new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    addDaysToDateStr(getSalonBusinessDate(DEFAULT_TIMEZONE), -1);
 
   const salons = options.salonId
     ? [await repository.getSalonById(options.salonId)].filter(Boolean)

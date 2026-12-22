@@ -7,6 +7,7 @@ import { notificationService } from '../notifications/whatsapp';
 import { runDailySettlement } from '../worker/payout-worker';
 import { validateAppointmentTransition } from '../engine/state-machine';
 import { requireAuthRole } from '../security/route-auth';
+import { DEFAULT_TIMEZONE, getSalonNow, parseSalonDateTimeToUtc } from '../utils/timezone';
 import type { Appointment, AppointmentStatus, PayoutStatus } from '../engine/types';
 
 function addMinutesToTime(timeStr: string, minutes: number): string {
@@ -21,7 +22,6 @@ export const appointmentRoutes = new Elysia()
   // 1. Get Available Slots for a Salon & Date
   .get('/api/v1/salons/:slug/appointments/slots', async ({ params, query, set }) => {
     const slug = params.slug;
-    const date = (query.date as string) || new Date().toISOString().slice(0, 10);
     const stylistId = query.stylistId as string | undefined;
 
     const salon = await repository.getSalonBySlug(slug);
@@ -29,6 +29,11 @@ export const appointmentRoutes = new Elysia()
       set.status = 404;
       return { success: false, error: 'Salon not found' };
     }
+
+    const salonNow = getSalonNow(salon.timezone || DEFAULT_TIMEZONE);
+    const todayStr = salonNow.dateStr;
+    const nowMinutes = salonNow.minutesOfDay;
+    const date = (query.date as string) || todayStr;
 
     const policy = await repository.getSalonAppointmentPolicy(salon.id);
     if (!policy.enabled) {
@@ -46,10 +51,6 @@ export const appointmentRoutes = new Elysia()
       '15:00', '15:30', '16:00', '16:30', '17:00', '17:30',
       '18:00', '18:30', '19:00', '19:30', '20:00',
     ];
-
-    const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
     const slots = await Promise.all(
       standardTimeSlots.map(async (time) => {
@@ -677,7 +678,7 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 6. Appointment Check-in (Door Arrival / QR Scan)
-  .post('/api/v1/appointments/:id/check-in', async ({ params, set }) => {
+  .post('/api/v1/appointments/:id/check-in', async ({ params, body, set }) => {
     try {
       const appt = await repository.getAppointmentById(params.id);
       if (!appt) {
@@ -685,19 +686,43 @@ export const appointmentRoutes = new Elysia()
         return { success: false, error: 'Appointment not found' };
       }
 
+      if (appt.status !== 'CONFIRMED' && appt.status !== 'CHECKED_IN') {
+        const transition = validateAppointmentTransition(appt, 'CHECKED_IN');
+        set.status = 400;
+        return {
+          success: false,
+          error: transition.reason || `Cannot check in appointment from ${appt.status} status`,
+        };
+      }
+
       const updated = await repository.updateAppointment(params.id, {
         status: 'CHECKED_IN',
       });
 
+      const { bridgeToQueue } = (body as any) || {};
+      let linkedTicket = null;
+      if (bridgeToQueue) {
+        linkedTicket = await queueEngine.bridgeAppointmentToQueue(appt.id);
+      }
+
+      const refreshed = linkedTicket
+        ? (await repository.getAppointmentById(appt.id)) || updated
+        : updated;
+
       await queueEngine.recalculateQueue(appt.salonId);
 
-      websocketHub.broadcastToSalon(appt.salonId, {
-        type: 'QUEUE_UPDATED',
-        salonId: appt.salonId,
-        timestamp: new Date().toISOString(),
-      });
+      const salon = await repository.getSalonById(appt.salonId).catch(() => null);
+      websocketHub.broadcastToSalon(
+        appt.salonId,
+        {
+          type: 'QUEUE_UPDATED',
+          salonId: appt.salonId,
+          timestamp: new Date().toISOString(),
+        },
+        salon?.slug
+      );
 
-      return { success: true, appointment: updated };
+      return { success: true, appointment: refreshed, ...(linkedTicket ? { linkedTicket } : {}) };
     } catch (err: any) {
       set.status = 400;
       return { success: false, error: err.message };
@@ -714,23 +739,85 @@ export const appointmentRoutes = new Elysia()
         return { success: false, error: 'Appointment not found' };
       }
 
-      if (appt.status === 'COMPLETED' || appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') {
+      if (appt.status === 'IN_CHAIR') {
         set.status = 400;
-        return { success: false, error: `Cannot seat appointment in ${appt.status} status` };
+        return { success: false, error: 'Appointment is already in chair' };
+      }
+
+      const transition = validateAppointmentTransition(appt, 'IN_CHAIR');
+      if (!transition.allowed) {
+        set.status = 400;
+        return {
+          success: false,
+          error: transition.reason || `Cannot seat appointment in ${appt.status} status`,
+        };
+      }
+
+      const targetStylistId = stylistId !== undefined ? stylistId : appt.stylistId;
+      const salon = await repository.getSalonById(appt.salonId).catch(() => null);
+
+      if (targetStylistId && salon?.stylists && !salon.stylists.some((s) => s.id === targetStylistId)) {
+        set.status = 400;
+        return { success: false, error: 'Selected barber does not belong to this salon' };
+      }
+
+      // Prevent seating two clients into the same barber chair concurrently
+      if (targetStylistId) {
+        const activeTickets = await repository.getActiveTickets(appt.salonId, { skipExpiry: true });
+        const queueChairBusy = activeTickets.find(
+          (t) =>
+            (t.status === 'IN_CHAIR' || t.status === 'IN_SERVICE') &&
+            t.stylistId === targetStylistId &&
+            t.id !== appt.linkedTicketId
+        );
+        if (queueChairBusy) {
+          set.status = 409;
+          return {
+            success: false,
+            error: `Chair conflict: barber already has walk-in ticket ${queueChairBusy.ticketNumber} in chair`,
+          };
+        }
+
+        const activeAppts = await repository.getAppointments({
+          salonId: appt.salonId,
+          scheduledDate: appt.scheduledDate,
+          status: 'IN_CHAIR',
+        });
+        const apptChairBusy = activeAppts.find(
+          (a) => a.id !== appt.id && a.stylistId === targetStylistId
+        );
+        if (apptChairBusy) {
+          set.status = 409;
+          return {
+            success: false,
+            error: 'Chair conflict: barber already has an active appointment in chair',
+          };
+        }
       }
 
       const updated = await repository.updateAppointment(params.id, {
         status: 'IN_CHAIR',
-        stylistId: stylistId !== undefined ? stylistId : appt.stylistId,
+        stylistId: targetStylistId,
       });
+
+      if (appt.linkedTicketId) {
+        const linked = await repository.getTicketById(appt.linkedTicketId).catch(() => null);
+        if (linked && linked.status !== 'IN_CHAIR' && linked.status !== 'COMPLETED') {
+          await queueEngine.seatCustomer(linked.id, targetStylistId || undefined).catch(() => {});
+        }
+      }
 
       await queueEngine.recalculateQueue(appt.salonId);
 
-      websocketHub.broadcastToSalon(appt.salonId, {
-        type: 'QUEUE_UPDATED',
-        salonId: appt.salonId,
-        timestamp: new Date().toISOString(),
-      });
+      websocketHub.broadcastToSalon(
+        appt.salonId,
+        {
+          type: 'QUEUE_UPDATED',
+          salonId: appt.salonId,
+          timestamp: new Date().toISOString(),
+        },
+        salon?.slug
+      );
 
       return { success: true, appointment: updated };
     } catch (err: any) {
@@ -748,8 +835,13 @@ export const appointmentRoutes = new Elysia()
         return { success: false, error: 'Appointment not found' };
       }
 
-      // Refund Rule: >2 hrs = 100% refund, <2 hrs = 50% refund
-      const slotDateTime = new Date(`${appt.scheduledDate}T${appt.slotStartTime}:00`);
+      const salon = await repository.getSalonById(appt.salonId).catch(() => null);
+      // Refund Rule: >2 hrs = 100% refund, <2 hrs = 50% refund (computed in salon TZ)
+      const slotDateTime = parseSalonDateTimeToUtc(
+        appt.scheduledDate,
+        appt.slotStartTime,
+        salon?.timezone || DEFAULT_TIMEZONE
+      );
       const hoursUntil = (slotDateTime.getTime() - Date.now()) / (1000 * 60 * 60);
 
       const escrowStatus = hoursUntil >= 2 ? 'REFUNDED_TO_CUSTOMER' : 'PARTIAL_SPLIT';
@@ -759,13 +851,21 @@ export const appointmentRoutes = new Elysia()
         escrowStatus,
       });
 
+      if (appt.linkedTicketId) {
+        await queueEngine.cancelTicket(appt.linkedTicketId, 'Appointment cancelled', true).catch(() => {});
+      }
+
       await queueEngine.recalculateQueue(appt.salonId);
 
-      websocketHub.broadcastToSalon(appt.salonId, {
-        type: 'QUEUE_UPDATED',
-        salonId: appt.salonId,
-        timestamp: new Date().toISOString(),
-      });
+      websocketHub.broadcastToSalon(
+        appt.salonId,
+        {
+          type: 'QUEUE_UPDATED',
+          salonId: appt.salonId,
+          timestamp: new Date().toISOString(),
+        },
+        salon?.slug
+      );
 
       return {
         success: true,
@@ -822,6 +922,15 @@ export const appointmentRoutes = new Elysia()
         escrowStatus: 'RELEASED_TO_OWNER',
       });
 
+      if (appt.linkedTicketId) {
+        const linked = await repository.getTicketById(appt.linkedTicketId).catch(() => null);
+        if (linked && linked.status !== 'COMPLETED' && linked.status !== 'CANCELLED' && linked.status !== 'EXPIRED') {
+          await repository
+            .updateTicketStatus(linked.id, 'COMPLETED', { completedTime: new Date().toISOString() })
+            .catch(() => {});
+        }
+      }
+
       // Award loyalty stamp on first completion if paid (> ₹0) and NOT a loyalty voucher redemption
       if (!wasCompleted && appt.customerPhone) {
         try {
@@ -857,11 +966,16 @@ export const appointmentRoutes = new Elysia()
 
       await queueEngine.recalculateQueue(appt.salonId);
 
-      websocketHub.broadcastToSalon(appt.salonId, {
-        type: 'QUEUE_UPDATED',
-        salonId: appt.salonId,
-        timestamp: new Date().toISOString(),
-      });
+      const salon = await repository.getSalonById(appt.salonId).catch(() => null);
+      websocketHub.broadcastToSalon(
+        appt.salonId,
+        {
+          type: 'QUEUE_UPDATED',
+          salonId: appt.salonId,
+          timestamp: new Date().toISOString(),
+        },
+        salon?.slug
+      );
 
       return { success: true, appointment: updated };
     } catch (err: any) {

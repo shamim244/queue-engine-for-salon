@@ -269,6 +269,9 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
       loyaltyReferrerBonus: t.Optional(t.Number()),
       loyaltyRefereeDiscount: t.Optional(t.Number()),
       loyaltyRewardDescription: t.Optional(t.String()),
+      timezone: t.Optional(t.String({ maxLength: 64 })),
+      closingTime: t.Optional(t.String({ maxLength: 10 })),
+      autoExpireEnabled: t.Optional(t.Boolean()),
     })
   })
 

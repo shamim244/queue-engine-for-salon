@@ -1,38 +1,247 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { QueueTicket, TicketStatus } from '../../engine/types';
 import { memoryStore, toMySqlDatetime, toIsoStringSafe } from './store';
+import { salonRepo } from './salon.repo';
+import { cacheService } from '../../cache/cache.service';
+import {
+  DEFAULT_CLOSING_TIME,
+  DEFAULT_TIMEZONE,
+  computeTicketExpiryUtc,
+  getSalonBusinessDate,
+} from '../../utils/timezone';
+
+export const ACTIVE_QUEUE_STATUSES: TicketStatus[] = [
+  'WAITING',
+  'SUMMONED',
+  'IN_CHAIR',
+  'SOFT_BUMPED',
+  'PAUSED',
+];
+
+export const EXPIRABLE_QUEUE_STATUSES: TicketStatus[] = [
+  'WAITING',
+  'SUMMONED',
+  'SOFT_BUMPED',
+  'PAUSED',
+];
+
+export const TERMINAL_QUEUE_STATUSES: TicketStatus[] = [
+  'COMPLETED',
+  'CANCELLED',
+  'NO_SHOW',
+  'EXPIRED',
+];
+
+export function extractPhoneLast10(phone?: string | null): string {
+  if (!phone || typeof phone !== 'string') return '';
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+export function activeCustomerCacheKey(salonId: string, phone?: string | null): string | null {
+  const last10 = extractPhoneLast10(phone);
+  if (!salonId || !last10) return null;
+  return `queue:active_customer:${salonId}:${last10}`;
+}
+
+export function computeActiveCustomerCacheTtl(ticket: QueueTicket, nowMs: number = Date.now()): number {
+  if (ticket.doNotExpire) return 86400;
+  if (ticket.expiresAt) {
+    const expMs = Date.parse(ticket.expiresAt);
+    if (!isNaN(expMs)) {
+      const remaining = Math.floor((expMs - nowMs) / 1000);
+      return Math.max(60, Math.min(86400, remaining));
+    }
+  }
+  return 86400;
+}
+
+export async function syncActiveCustomerCache(ticket: QueueTicket): Promise<void> {
+  const key = activeCustomerCacheKey(ticket.salonId, ticket.customerPhone);
+  if (!key) return;
+
+  if (TERMINAL_QUEUE_STATUSES.includes(ticket.status)) {
+    await cacheService.del(key).catch(() => {});
+    return;
+  }
+
+  const ttl = computeActiveCustomerCacheTtl(ticket);
+  await cacheService
+    .set(
+      key,
+      {
+        ticketId: ticket.id,
+        ticketNumber: ticket.ticketNumber,
+        status: ticket.status,
+        expiresAt: ticket.expiresAt || null,
+        doNotExpire: Boolean(ticket.doNotExpire),
+      },
+      ttl
+    )
+    .catch(() => {});
+}
+
+function formatSalonDateOnly(val?: string | Date | null): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  const s = String(val).trim();
+  return s ? s.slice(0, 10) : null;
+}
+
+function mapTicketRow(r: any): QueueTicket {
+  return {
+    id: r.id,
+    salonId: r.salon_id,
+    stylistId: r.stylist_id,
+    ticketNumber: Number(r.ticket_number),
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone,
+    customerId: r.customer_id || null,
+    serviceId: r.service_id,
+    serviceName: r.service_name,
+    selectedAddOns:
+      typeof r.selected_add_ons === 'string'
+        ? JSON.parse(r.selected_add_ons || '[]')
+        : r.selected_add_ons || [],
+    totalPrice: Number(r.total_price),
+    totalDurationMinutes: Number(r.total_duration_minutes),
+    status: r.status,
+    source: r.source,
+    routingPreference: r.routing_preference || 'AUTO_FASTEST',
+    estimatedWaitMinutes: Number(r.estimated_wait_minutes || 0),
+    checkInTime: toIsoStringSafe(r.check_in_time) || new Date().toISOString(),
+    summonedTime: toIsoStringSafe(r.summoned_time),
+    startedTime: toIsoStringSafe(r.started_time),
+    completedTime: toIsoStringSafe(r.completed_time),
+    paymentStatus: r.payment_status,
+    paymentAmount: r.payment_amount !== null && r.payment_amount !== undefined ? Number(r.payment_amount) : null,
+    positionInQueue: 0,
+    notes: r.notes || null,
+    groomingTags:
+      typeof r.grooming_tags === 'string'
+        ? JSON.parse(r.grooming_tags || '[]')
+        : r.grooming_tags || [],
+    couponCode: r.coupon_code || undefined,
+    couponDiscount: r.coupon_discount ? Number(r.coupon_discount) : undefined,
+    couponId: r.coupon_id || undefined,
+    couponDiscountType: r.coupon_discount_type || undefined,
+    couponDiscountValue:
+      r.coupon_discount_value !== null && r.coupon_discount_value !== undefined
+        ? Number(r.coupon_discount_value)
+        : undefined,
+    couponMaxDiscount:
+      r.coupon_max_discount !== null && r.coupon_max_discount !== undefined
+        ? Number(r.coupon_max_discount)
+        : undefined,
+    expiresAt: toIsoStringSafe(r.expires_at),
+    expiredAt: toIsoStringSafe(r.expired_at),
+    doNotExpire: Boolean(r.do_not_expire),
+    doNotExpireBy: r.do_not_expire_by || null,
+    doNotExpireAt: toIsoStringSafe(r.do_not_expire_at),
+    doNotExpireReason: r.do_not_expire_reason || null,
+    carryOverCount: r.carry_over_count !== undefined && r.carry_over_count !== null ? Number(r.carry_over_count) : 0,
+    salonDate: formatSalonDateOnly(r.salon_date),
+    appointmentId: r.appointment_id || null,
+  };
+}
+
+function phoneMatchesTicket(ticketPhone: string | null | undefined, rawTarget: string, last10: string): boolean {
+  const digits = (ticketPhone || '').replace(/\D/g, '');
+  if (!digits) return false;
+  if (last10 && digits.length >= 10) {
+    return digits.slice(-10) === last10;
+  }
+  const targetDigits = rawTarget.replace(/\D/g, '');
+  if (!targetDigits) return false;
+  return digits === targetDigits || digits.endsWith(targetDigits) || targetDigits.endsWith(digits);
+}
+
+function isActiveStatus(status: string): boolean {
+  return (
+    ACTIVE_QUEUE_STATUSES.includes(status as TicketStatus) ||
+    status === 'CALLED' ||
+    status === 'IN_SERVICE'
+  );
+}
 
 export const queueRepo = {
-  async getNextTicketNumber(salonId: string): Promise<number> {
+  async getNextTicketNumber(salonId: string, salonDate?: string): Promise<number> {
+    const dateKey = salonDate || getSalonBusinessDate(DEFAULT_TIMEZONE);
+    const seqKey = `queue:seq:${salonId}:${dateKey}`;
+
     if (isMySqlConnected) {
       const db = getDb();
       const [rows]: any = await db.query(
-        'SELECT COALESCE(MAX(ticket_number), 100) + 1 AS next_num FROM queue_tickets WHERE salon_id = ?',
-        [salonId]
+        `SELECT COALESCE(MAX(ticket_number), 100) AS max_num
+         FROM queue_tickets
+         WHERE salon_id = ?
+           AND (salon_date = ? OR status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED'))`,
+        [salonId, dateKey]
       );
-      return rows[0].next_num;
+      const dbMax = Math.max(100, Number(rows?.[0]?.max_num || 100));
+      if (cacheService.isRedisAvailable()) {
+        await cacheService.setNx(seqKey, dbMax, 172800);
+        const next = await cacheService.incrWithTtl(seqKey, 172800);
+        memoryStore.ticketSequence.set(salonId, next);
+        return next;
+      }
+      const base = Math.max(dbMax, memoryStore.ticketSequence.get(salonId) || 100);
+      const next = base + 1;
+      memoryStore.ticketSequence.set(salonId, next);
+      return next;
     }
-    const current = memoryStore.ticketSequence.get(salonId) || 100;
-    const next = current + 1;
+
+    const baseMem = memoryStore.ticketSequence.get(salonId) || 100;
+    if (cacheService.isRedisAvailable()) {
+      await cacheService.setNx(seqKey, baseMem, 172800);
+      const next = await cacheService.incrWithTtl(seqKey, 172800);
+      memoryStore.ticketSequence.set(salonId, next);
+      return next;
+    }
+    const next = baseMem + 1;
     memoryStore.ticketSequence.set(salonId, next);
     return next;
   },
 
   async createTicket(ticket: QueueTicket): Promise<QueueTicket> {
+    const salon =
+      memoryStore.salons.get(ticket.salonId) || (await salonRepo.getSalonById(ticket.salonId));
+    const tz = salon?.timezone || DEFAULT_TIMEZONE;
+    const closingTime = salon?.closingTime || DEFAULT_CLOSING_TIME;
+    const refDate = ticket.checkInTime ? new Date(ticket.checkInTime) : new Date();
+    const validRef = isNaN(refDate.getTime()) ? new Date() : refDate;
+
+    const explicitBusinessDate = ticket.salonDate || null;
+    if (!ticket.salonDate) {
+      ticket.salonDate = getSalonBusinessDate(tz, validRef);
+    }
+    if (ticket.expiresAt === undefined) {
+      ticket.expiresAt = computeTicketExpiryUtc({
+        timezone: tz,
+        closingTime,
+        now: validRef,
+        businessDate: explicitBusinessDate || (validRef.getTime() < Date.now() - 60000 ? ticket.salonDate : null),
+      });
+    }
+    ticket.doNotExpire = Boolean(ticket.doNotExpire);
+    ticket.carryOverCount = ticket.carryOverCount ?? 0;
+
     if (isMySqlConnected) {
       const db = getDb();
       await db.query(
         `INSERT INTO queue_tickets 
-          (id, salon_id, stylist_id, ticket_number, customer_name, customer_phone, service_id, service_name, 
-           selected_add_ons, total_price, total_duration_minutes, status, source, estimated_wait_minutes, payment_status, check_in_time, notes, grooming_tags, coupon_code, coupon_discount, coupon_id, coupon_discount_type, coupon_discount_value, coupon_max_discount)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()), ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, salon_id, stylist_id, ticket_number, customer_name, customer_phone, customer_id, service_id, service_name, 
+           selected_add_ons, total_price, total_duration_minutes, status, source, routing_preference, estimated_wait_minutes, payment_status, check_in_time, notes, grooming_tags, coupon_code, coupon_discount, coupon_id, coupon_discount_type, coupon_discount_value, coupon_max_discount,
+           expires_at, expired_at, do_not_expire, do_not_expire_by, do_not_expire_at, do_not_expire_reason, carry_over_count, salon_date, appointment_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, NOW()), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           ticket.id,
           ticket.salonId,
           ticket.stylistId || null,
           ticket.ticketNumber,
           ticket.customerName,
-          ticket.customerPhone,
+          ticket.customerPhone || '',
+          ticket.customerId || null,
           ticket.serviceId || 'srv-haircut-01',
           ticket.serviceName || 'Haircut',
           JSON.stringify(ticket.selectedAddOns || []),
@@ -40,6 +249,7 @@ export const queueRepo = {
           ticket.totalDurationMinutes || ticket.estimatedWaitMinutes || 20,
           ticket.status || 'WAITING',
           ticket.source || 'QR_SCAN',
+          ticket.routingPreference || 'AUTO_FASTEST',
           ticket.estimatedWaitMinutes || 0,
           ticket.paymentStatus || 'PENDING',
           toMySqlDatetime(ticket.checkInTime),
@@ -51,16 +261,133 @@ export const queueRepo = {
           ticket.couponDiscountType || null,
           ticket.couponDiscountValue !== undefined ? ticket.couponDiscountValue : null,
           ticket.couponMaxDiscount !== undefined ? ticket.couponMaxDiscount : null,
+          toMySqlDatetime(ticket.expiresAt),
+          toMySqlDatetime(ticket.expiredAt),
+          ticket.doNotExpire ? 1 : 0,
+          ticket.doNotExpireBy || null,
+          toMySqlDatetime(ticket.doNotExpireAt),
+          ticket.doNotExpireReason || null,
+          ticket.carryOverCount || 0,
+          ticket.salonDate || null,
+          ticket.appointmentId || null,
         ]
       );
     }
 
-    // Only commit to memory store after database write succeeds
     memoryStore.tickets.set(ticket.id, ticket);
+    await syncActiveCustomerCache(ticket);
     return ticket;
   },
 
-  async getActiveTickets(salonId: string): Promise<QueueTicket[]> {
+  async findActiveDuplicateTicket(
+    salonId: string,
+    identity: { customerId?: string | null; customerPhone?: string | null }
+  ): Promise<QueueTicket | null> {
+    const customerId = identity.customerId?.trim() || '';
+    const rawPhone = identity.customerPhone?.trim() || '';
+    const last10 = extractPhoneLast10(rawPhone);
+
+    if (!customerId && !last10) {
+      return null;
+    }
+
+    if (isMySqlConnected) {
+      const db = getDb();
+      const matchParts: string[] = [];
+      const params: any[] = [salonId];
+
+      if (customerId) {
+        matchParts.push('customer_id = ?');
+        params.push(customerId);
+      }
+      if (last10) {
+        matchParts.push('RIGHT(customer_phone, 10) = ?');
+        params.push(last10);
+      }
+
+      const [rows]: any = await db.query(
+        `SELECT * FROM queue_tickets
+         WHERE salon_id = ?
+           AND status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED', 'CALLED', 'IN_SERVICE')
+           AND (${matchParts.join(' OR ')})
+         ORDER BY check_in_time DESC
+         LIMIT 1`,
+        params
+      );
+      if (Array.isArray(rows) && rows.length > 0) {
+        const mapped = mapTicketRow(rows[0]);
+        memoryStore.tickets.set(mapped.id, mapped);
+        return mapped;
+      }
+      return null;
+    }
+
+    const candidates = Array.from(memoryStore.tickets.values())
+      .filter((t) => {
+        if (t.salonId !== salonId || !isActiveStatus(t.status)) return false;
+        if (customerId && t.customerId && t.customerId === customerId) return true;
+        if (last10 && extractPhoneLast10(t.customerPhone) === last10) return true;
+        return false;
+      })
+      .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
+
+    return candidates[0] || null;
+  },
+
+  async getActiveTicketsByCustomer(identity: {
+    customerId?: string | null;
+    phone?: string | null;
+  }): Promise<QueueTicket[]> {
+    const customerId = identity.customerId?.trim() || '';
+    const last10 = extractPhoneLast10(identity.phone);
+    if (!customerId && !last10) return [];
+
+    let tickets: QueueTicket[] = [];
+    if (isMySqlConnected) {
+      const db = getDb();
+      const matchParts: string[] = [];
+      const params: any[] = [];
+      if (customerId) {
+        matchParts.push('customer_id = ?');
+        params.push(customerId);
+      }
+      if (last10) {
+        matchParts.push('RIGHT(customer_phone, 10) = ?');
+        params.push(last10);
+      }
+      const [rows]: any = await db.query(
+        `SELECT * FROM queue_tickets
+         WHERE status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED', 'CALLED', 'IN_SERVICE')
+           AND (${matchParts.join(' OR ')})
+         ORDER BY check_in_time DESC`,
+        params
+      );
+      tickets = (rows || []).map(mapTicketRow);
+    } else {
+      tickets = Array.from(memoryStore.tickets.values())
+        .filter((t) => {
+          if (!isActiveStatus(t.status)) return false;
+          if (customerId && t.customerId && t.customerId === customerId) return true;
+          if (last10 && extractPhoneLast10(t.customerPhone) === last10) return true;
+          return false;
+        })
+        .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
+    }
+
+    return tickets;
+  },
+
+  async getActiveTickets(
+    salonId: string,
+    options?: { skipExpiry?: boolean }
+  ): Promise<QueueTicket[]> {
+    if (!options?.skipExpiry) {
+      try {
+        const { queueEngine } = await import('../../engine/queue-engine');
+        await queueEngine.expireOverdueTickets(salonId);
+      } catch {}
+    }
+
     let tickets: QueueTicket[] = [];
     if (isMySqlConnected) {
       const db = getDb();
@@ -70,47 +397,20 @@ export const queueRepo = {
          ORDER BY check_in_time ASC`,
         [salonId]
       );
-      tickets = rows.map((r: any) => ({
-        id: r.id,
-        salonId: r.salon_id,
-        stylistId: r.stylist_id,
-        ticketNumber: r.ticket_number,
-        customerName: r.customer_name,
-        customerPhone: r.customer_phone,
-        serviceId: r.service_id,
-        serviceName: r.service_name,
-        selectedAddOns: typeof r.selected_add_ons === 'string' ? JSON.parse(r.selected_add_ons || '[]') : r.selected_add_ons || [],
-        totalPrice: Number(r.total_price),
-        totalDurationMinutes: Number(r.total_duration_minutes),
-        status: r.status,
-        source: r.source,
-        estimatedWaitMinutes: Number(r.estimated_wait_minutes),
-        checkInTime: toIsoStringSafe(r.check_in_time) || new Date().toISOString(),
-        summonedTime: toIsoStringSafe(r.summoned_time),
-        startedTime: toIsoStringSafe(r.started_time),
-        completedTime: toIsoStringSafe(r.completed_time),
-        paymentStatus: r.payment_status,
-        paymentAmount: r.payment_amount ? Number(r.payment_amount) : null,
-        positionInQueue: 0,
-        notes: r.notes || null,
-        groomingTags: typeof r.grooming_tags === 'string' ? JSON.parse(r.grooming_tags || '[]') : (r.grooming_tags || []),
-        couponCode: r.coupon_code || undefined,
-        couponDiscount: r.coupon_discount ? Number(r.coupon_discount) : undefined,
-        couponId: r.coupon_id || undefined,
-        couponDiscountType: r.coupon_discount_type || undefined,
-        couponDiscountValue: r.coupon_discount_value !== null && r.coupon_discount_value !== undefined ? Number(r.coupon_discount_value) : undefined,
-        couponMaxDiscount: r.coupon_max_discount !== null && r.coupon_max_discount !== undefined ? Number(r.coupon_max_discount) : undefined,
-      }));
+      tickets = rows.map(mapTicketRow);
     } else {
       tickets = Array.from(memoryStore.tickets.values())
-        .filter((t) => t.salonId === salonId && ['WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED'].includes(t.status))
+        .filter(
+          (t) =>
+            t.salonId === salonId &&
+            ['WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED'].includes(t.status)
+        )
         .sort((a, b) => new Date(a.checkInTime).getTime() - new Date(b.checkInTime).getTime());
     }
 
     // Self-healing guard: ensure any in-chair or summoned ticket with invalid/foreign stylistId is aligned to salon
     if (tickets.length > 0) {
       try {
-        const { salonRepo } = await import('./salon.repo');
         const salon = await salonRepo.getSalonById(salonId);
         if (salon?.stylists && salon.stylists.length > 0) {
           const validIds = new Set(salon.stylists.map((s) => s.id));
@@ -119,7 +419,9 @@ export const queueRepo = {
               const fallbackStylist = salon.stylists.find((s) => s.isActive) || salon.stylists[0];
               t.stylistId = fallbackStylist.id;
               if (isMySqlConnected) {
-                getDb().query('UPDATE queue_tickets SET stylist_id = ? WHERE id = ?', [fallbackStylist.id, t.id]).catch(() => {});
+                getDb()
+                  .query('UPDATE queue_tickets SET stylist_id = ? WHERE id = ?', [fallbackStylist.id, t.id])
+                  .catch(() => {});
               }
             }
           }
@@ -136,38 +438,7 @@ export const queueRepo = {
       const db = getDb();
       const [rows]: any = await db.query('SELECT * FROM queue_tickets WHERE id = ? LIMIT 1', [ticketId]);
       if (rows.length === 0) return null;
-      const r = rows[0];
-      ticket = {
-        id: r.id,
-        salonId: r.salon_id,
-        stylistId: r.stylist_id,
-        ticketNumber: r.ticket_number,
-        customerName: r.customer_name,
-        customerPhone: r.customer_phone,
-        serviceId: r.service_id,
-        serviceName: r.service_name,
-        selectedAddOns: typeof r.selected_add_ons === 'string' ? JSON.parse(r.selected_add_ons || '[]') : r.selected_add_ons || [],
-        totalPrice: Number(r.total_price),
-        totalDurationMinutes: Number(r.total_duration_minutes),
-        status: r.status,
-        source: r.source,
-        estimatedWaitMinutes: Number(r.estimated_wait_minutes),
-        checkInTime: toIsoStringSafe(r.check_in_time) || new Date().toISOString(),
-        summonedTime: toIsoStringSafe(r.summoned_time),
-        startedTime: toIsoStringSafe(r.started_time),
-        completedTime: toIsoStringSafe(r.completed_time),
-        paymentStatus: r.payment_status,
-        paymentAmount: r.payment_amount ? Number(r.payment_amount) : null,
-        positionInQueue: 0,
-        notes: r.notes || null,
-        groomingTags: typeof r.grooming_tags === 'string' ? JSON.parse(r.grooming_tags || '[]') : (r.grooming_tags || []),
-        couponCode: r.coupon_code || undefined,
-        couponDiscount: r.coupon_discount ? Number(r.coupon_discount) : undefined,
-        couponId: r.coupon_id || undefined,
-        couponDiscountType: r.coupon_discount_type || undefined,
-        couponDiscountValue: r.coupon_discount_value !== null && r.coupon_discount_value !== undefined ? Number(r.coupon_discount_value) : undefined,
-        couponMaxDiscount: r.coupon_max_discount !== null && r.coupon_max_discount !== undefined ? Number(r.coupon_max_discount) : undefined,
-      };
+      ticket = mapTicketRow(rows[0]);
     } else {
       ticket = memoryStore.tickets.get(ticketId) || null;
     }
@@ -237,7 +508,6 @@ export const queueRepo = {
       }
     }
 
-    // Memory store fallback
     for (const ticket of tickets) {
       if (!ticket.customerPhone) {
         ticket.visitCount = 1;
@@ -252,7 +522,11 @@ export const queueRepo = {
           const td = (t.customerPhone || '').replace(/[^0-9]/g, '');
           return td && (td.endsWith(last10) || last10.endsWith(td));
         })
-        .sort((a, b) => new Date(b.completedTime || b.checkInTime).getTime() - new Date(a.completedTime || a.checkInTime).getTime());
+        .sort(
+          (a, b) =>
+            new Date(b.completedTime || b.checkInTime).getTime() -
+            new Date(a.completedTime || a.checkInTime).getTime()
+        );
 
       ticket.visitCount = completedForCustomer.length + 1;
       if (completedForCustomer.length > 0) {
@@ -267,7 +541,12 @@ export const queueRepo = {
         const prevWithTags = Array.from(memoryStore.tickets.values())
           .filter((t) => {
             const td = (t.customerPhone || '').replace(/[^0-9]/g, '');
-            return td && (td.endsWith(last10) || last10.endsWith(td)) && t.groomingTags && t.groomingTags.length > 0;
+            return (
+              td &&
+              (td.endsWith(last10) || last10.endsWith(td)) &&
+              t.groomingTags &&
+              t.groomingTags.length > 0
+            );
           })
           .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
         if (prevWithTags.length > 0) {
@@ -278,58 +557,57 @@ export const queueRepo = {
     return tickets;
   },
 
-  async getTicketsByCustomer(phone: string): Promise<QueueTicket[]> {
+  async getTicketsByCustomer(phone: string, options?: { skipExpiry?: boolean }): Promise<QueueTicket[]> {
     const rawClean = (phone || '').trim().replace(/[^0-9]/g, '');
     if (!rawClean || rawClean.length < 4) {
       return [];
     }
     const last10 = rawClean.slice(-10);
 
-    if (isMySqlConnected) {
-      const db = getDb();
-      const [rows]: any = await db.query(
-        `SELECT * FROM queue_tickets 
-         WHERE customer_phone LIKE ? 
-         ORDER BY check_in_time DESC`,
-        [`%${last10}`]
-      );
-      return rows.map((r: any) => ({
-        id: r.id,
-        salonId: r.salon_id,
-        stylistId: r.stylist_id,
-        ticketNumber: r.ticket_number,
-        customerName: r.customer_name,
-        customerPhone: r.customer_phone,
-        serviceId: r.service_id,
-        serviceName: r.service_name,
-        selectedAddOns: typeof r.selected_add_ons === 'string' ? JSON.parse(r.selected_add_ons || '[]') : r.selected_add_ons || [],
-        totalPrice: Number(r.total_price),
-        totalDurationMinutes: Number(r.total_duration_minutes),
-        status: r.status,
-        source: r.source,
-        estimatedWaitMinutes: Number(r.estimated_wait_minutes),
-        checkInTime: toIsoStringSafe(r.check_in_time) || new Date().toISOString(),
-        summonedTime: toIsoStringSafe(r.summoned_time),
-        startedTime: toIsoStringSafe(r.started_time),
-        completedTime: toIsoStringSafe(r.completed_time),
-        paymentStatus: r.payment_status,
-        paymentAmount: r.payment_amount ? Number(r.payment_amount) : null,
-        positionInQueue: 0,
-        couponCode: r.coupon_code || undefined,
-        couponDiscount: r.coupon_discount ? Number(r.coupon_discount) : undefined,
-        couponId: r.coupon_id || undefined,
-        couponDiscountType: r.coupon_discount_type || undefined,
-        couponDiscountValue: r.coupon_discount_value !== null && r.coupon_discount_value !== undefined ? Number(r.coupon_discount_value) : undefined,
-        couponMaxDiscount: r.coupon_max_discount !== null && r.coupon_max_discount !== undefined ? Number(r.coupon_max_discount) : undefined,
-      }));
+    const loadMatching = async (): Promise<QueueTicket[]> => {
+      if (isMySqlConnected) {
+        const db = getDb();
+        const [rows]: any = await db.query(
+          `SELECT * FROM queue_tickets 
+           WHERE customer_phone LIKE ? 
+           ORDER BY check_in_time DESC`,
+          [`%${last10}`]
+        );
+        return rows.map(mapTicketRow);
+      }
+
+      return Array.from(memoryStore.tickets.values())
+        .filter((t) => phoneMatchesTicket(t.customerPhone, rawClean, last10.length === 10 ? last10 : ''))
+        .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
+    };
+
+    let tickets = await loadMatching();
+
+    if (!options?.skipExpiry && tickets.length > 0) {
+      const nowMs = Date.now();
+      const salonsToSweep = new Map<string, boolean>();
+      for (const t of tickets) {
+        if (EXPIRABLE_QUEUE_STATUSES.includes(t.status) && !t.doNotExpire) {
+          const isOverdue = Boolean(t.expiresAt && Date.parse(t.expiresAt) <= nowMs);
+          salonsToSweep.set(t.salonId, Boolean(salonsToSweep.get(t.salonId)) || isOverdue);
+        }
+      }
+      if (salonsToSweep.size > 0) {
+        try {
+          const { queueEngine } = await import('../../engine/queue-engine');
+          let expiredAny = false;
+          for (const [sId, force] of salonsToSweep.entries()) {
+            const res = await queueEngine.expireOverdueTickets(sId, { force });
+            if (res.expiredCount > 0) expiredAny = true;
+          }
+          if (expiredAny) {
+            tickets = await loadMatching();
+          }
+        } catch {}
+      }
     }
 
-    return Array.from(memoryStore.tickets.values())
-      .filter((t) => {
-        const ticketDigits = t.customerPhone.replace(/[^0-9]/g, '');
-        return ticketDigits && (ticketDigits.endsWith(last10) || last10.endsWith(ticketDigits));
-      })
-      .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
+    return tickets;
   },
 
   async updateTicketStatus(
@@ -340,6 +618,7 @@ export const queueRepo = {
       summonedTime?: string;
       startedTime?: string;
       completedTime?: string;
+      expiredAt?: string;
       paymentStatus?: 'PENDING' | 'CASH_PAID' | 'ONLINE_PAID';
       paymentAmount?: number;
       couponCode?: string | null;
@@ -359,6 +638,7 @@ export const queueRepo = {
              summoned_time = COALESCE(?, summoned_time),
              started_time = COALESCE(?, started_time),
              completed_time = COALESCE(?, completed_time),
+             expired_at = COALESCE(?, expired_at),
              payment_status = COALESCE(?, payment_status),
              payment_amount = COALESCE(?, payment_amount),
              coupon_code = COALESCE(?, coupon_code),
@@ -371,6 +651,7 @@ export const queueRepo = {
           toMySqlDatetime(metadata?.summonedTime),
           toMySqlDatetime(metadata?.startedTime),
           toMySqlDatetime(metadata?.completedTime),
+          toMySqlDatetime(metadata?.expiredAt),
           metadata?.paymentStatus || null,
           metadata?.paymentAmount !== undefined ? metadata.paymentAmount : null,
           metadata?.couponCode !== undefined ? metadata.couponCode : null,
@@ -381,26 +662,308 @@ export const queueRepo = {
       );
     }
 
-    // Only update memory after database write succeeds
     ticket.status = status;
     if (metadata?.stylistId !== undefined) ticket.stylistId = metadata.stylistId;
     if (metadata?.summonedTime) ticket.summonedTime = metadata.summonedTime;
     if (metadata?.startedTime) ticket.startedTime = metadata.startedTime;
     if (metadata?.completedTime) ticket.completedTime = metadata.completedTime;
+    if (metadata?.expiredAt) ticket.expiredAt = metadata.expiredAt;
     if (metadata?.paymentStatus) ticket.paymentStatus = metadata.paymentStatus;
     if (metadata?.paymentAmount !== undefined) ticket.paymentAmount = metadata.paymentAmount;
     if (metadata?.couponCode !== undefined) ticket.couponCode = metadata.couponCode;
     if (metadata?.couponDiscount !== undefined) ticket.couponDiscount = metadata.couponDiscount;
     if (metadata?.couponId !== undefined) ticket.couponId = metadata.couponId;
 
-    // Trigger Partner Qualification Milestone evaluator (strictly transition from non-COMPLETED -> COMPLETED)
     if (oldStatus !== 'COMPLETED' && status === 'COMPLETED' && ticket.salonId) {
       const { partnerRepo } = await import('./partner.repo');
       await partnerRepo.incrementSalonTicketCount(ticket.salonId, ticketId).catch(() => {});
     }
 
     memoryStore.tickets.set(ticketId, ticket);
+    await syncActiveCustomerCache(ticket);
     return ticket;
+  },
+
+  async updateTicketDoNotExpire(
+    ticketId: string,
+    params: {
+      doNotExpire: boolean;
+      doNotExpireBy?: string | null;
+      doNotExpireAt?: string | null;
+      doNotExpireReason?: string | null;
+      expiresAt?: string | null;
+      salonDate?: string | null;
+    }
+  ): Promise<QueueTicket | null> {
+    const ticket = await this.getTicketById(ticketId);
+    if (!ticket) return null;
+
+    if (isMySqlConnected) {
+      const db = getDb();
+      await db.query(
+        `UPDATE queue_tickets
+         SET do_not_expire = ?,
+             do_not_expire_by = ?,
+             do_not_expire_at = ?,
+             do_not_expire_reason = ?,
+             expires_at = COALESCE(?, expires_at),
+             salon_date = COALESCE(?, salon_date)
+         WHERE id = ?`,
+        [
+          params.doNotExpire ? 1 : 0,
+          params.doNotExpireBy || null,
+          toMySqlDatetime(params.doNotExpireAt),
+          params.doNotExpireReason || null,
+          toMySqlDatetime(params.expiresAt),
+          params.salonDate || null,
+          ticketId,
+        ]
+      );
+    }
+
+    ticket.doNotExpire = params.doNotExpire;
+    ticket.doNotExpireBy = params.doNotExpireBy || null;
+    ticket.doNotExpireAt = params.doNotExpireAt || null;
+    ticket.doNotExpireReason = params.doNotExpireReason || null;
+    if (params.expiresAt !== undefined && params.expiresAt !== null) {
+      ticket.expiresAt = params.expiresAt;
+    }
+    if (params.salonDate !== undefined && params.salonDate !== null) {
+      ticket.salonDate = params.salonDate;
+    }
+
+    memoryStore.tickets.set(ticketId, ticket);
+    await syncActiveCustomerCache(ticket);
+    return ticket;
+  },
+
+  async expireOverdueTicketsInStore(params?: {
+    salonId?: string;
+    now?: Date;
+  }): Promise<{ expiredTickets: QueueTicket[]; affectedSalonIds: string[] }> {
+    const now = params?.now || new Date();
+    const nowIso = now.toISOString();
+    const nowSql = toMySqlDatetime(now);
+    const expiredTickets: QueueTicket[] = [];
+    const affectedSalonIds = new Set<string>();
+
+    if (isMySqlConnected) {
+      const db = getDb();
+      let selectSql = `
+        SELECT qt.*
+        FROM queue_tickets qt
+        LEFT JOIN salons s ON s.id = qt.salon_id
+        WHERE qt.status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
+          AND qt.do_not_expire = FALSE
+          AND qt.expires_at IS NOT NULL
+          AND qt.expires_at <= ?
+          AND COALESCE(s.auto_expire_enabled, TRUE) = TRUE
+      `;
+      const queryParams: any[] = [nowSql];
+      if (params?.salonId) {
+        selectSql += ` AND qt.salon_id = ?`;
+        queryParams.push(params.salonId);
+      }
+
+      const [candidates]: any = await db.query(selectSql, queryParams);
+      if (Array.isArray(candidates) && candidates.length > 0) {
+        const ids = candidates.map((r: any) => r.id);
+        const placeholders = ids.map(() => '?').join(', ');
+        const [updateRes]: any = await db.query(
+          `UPDATE queue_tickets
+           SET status = 'EXPIRED', expired_at = ?
+           WHERE id IN (${placeholders})
+             AND status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
+             AND do_not_expire = FALSE`,
+          [nowSql, ...ids]
+        );
+        if ((updateRes?.affectedRows || 0) > 0) {
+          for (const row of candidates) {
+            const mapped = mapTicketRow(row);
+            mapped.status = 'EXPIRED';
+            mapped.expiredAt = nowIso;
+            memoryStore.tickets.set(mapped.id, mapped);
+            expiredTickets.push(mapped);
+            affectedSalonIds.add(mapped.salonId);
+            await syncActiveCustomerCache(mapped);
+          }
+        }
+      }
+      return { expiredTickets, affectedSalonIds: Array.from(affectedSalonIds) };
+    }
+
+    const nowMs = now.getTime();
+    for (const ticket of memoryStore.tickets.values()) {
+      if (params?.salonId && ticket.salonId !== params.salonId) continue;
+      if (!EXPIRABLE_QUEUE_STATUSES.includes(ticket.status)) continue;
+      if (ticket.doNotExpire) continue;
+      if (!ticket.expiresAt) continue;
+      const expMs = Date.parse(ticket.expiresAt);
+      if (isNaN(expMs) || expMs > nowMs) continue;
+
+      const salon = memoryStore.salons.get(ticket.salonId);
+      if (salon && salon.autoExpireEnabled === false) continue;
+
+      ticket.status = 'EXPIRED';
+      ticket.expiredAt = nowIso;
+      memoryStore.tickets.set(ticket.id, ticket);
+      expiredTickets.push(ticket);
+      affectedSalonIds.add(ticket.salonId);
+      await syncActiveCustomerCache(ticket);
+    }
+
+    return { expiredTickets, affectedSalonIds: Array.from(affectedSalonIds) };
+  },
+
+  async resetMidnightQueueInStore(params: {
+    salonId?: string;
+    cutoffDate: Date;
+    currentIstDate: string;
+    now?: Date;
+  }): Promise<{
+    expiredTickets: QueueTicket[];
+    carriedOverCount: number;
+    affectedSalonIds: string[];
+  }> {
+    const now = params.now || new Date();
+    const nowIso = now.toISOString();
+    const nowSql = toMySqlDatetime(now);
+    const cutoffSql = toMySqlDatetime(params.cutoffDate);
+    const expiredTickets: QueueTicket[] = [];
+    const affectedSalonIds = new Set<string>();
+    let carriedOverCount = 0;
+
+    if (isMySqlConnected) {
+      const db = getDb();
+      let expireSelectSql = `
+        SELECT qt.*
+        FROM queue_tickets qt
+        LEFT JOIN salons s ON s.id = qt.salon_id
+        WHERE qt.status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
+          AND qt.do_not_expire = FALSE
+          AND COALESCE(s.auto_expire_enabled, TRUE) = TRUE
+          AND (
+            (qt.expires_at IS NOT NULL AND qt.expires_at <= ?)
+            OR (qt.expires_at IS NULL AND qt.check_in_time <= ?)
+          )
+      `;
+      const expireParams: any[] = [nowSql, cutoffSql];
+      if (params.salonId) {
+        expireSelectSql += ` AND qt.salon_id = ?`;
+        expireParams.push(params.salonId);
+      }
+
+      const [expireRows]: any = await db.query(expireSelectSql, expireParams);
+      if (Array.isArray(expireRows) && expireRows.length > 0) {
+        const ids = expireRows.map((r: any) => r.id);
+        const placeholders = ids.map(() => '?').join(', ');
+        const [updateRes]: any = await db.query(
+          `UPDATE queue_tickets
+           SET status = 'EXPIRED', expired_at = ?
+           WHERE id IN (${placeholders})
+             AND status IN ('WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED')
+             AND do_not_expire = FALSE`,
+          [nowSql, ...ids]
+        );
+        if ((updateRes?.affectedRows || 0) > 0) {
+          for (const row of expireRows) {
+            const mapped = mapTicketRow(row);
+            mapped.status = 'EXPIRED';
+            mapped.expiredAt = nowIso;
+            memoryStore.tickets.set(mapped.id, mapped);
+            expiredTickets.push(mapped);
+            affectedSalonIds.add(mapped.salonId);
+            await syncActiveCustomerCache(mapped);
+          }
+        }
+      }
+
+      let carrySelectSql = `
+        SELECT * FROM queue_tickets
+        WHERE status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED')
+          AND do_not_expire = TRUE
+          AND (salon_date IS NULL OR salon_date < ?)
+      `;
+      const carryParams: any[] = [params.currentIstDate];
+      if (params.salonId) {
+        carrySelectSql += ` AND salon_id = ?`;
+        carryParams.push(params.salonId);
+      }
+      const [carryRows]: any = await db.query(carrySelectSql, carryParams);
+      if (Array.isArray(carryRows) && carryRows.length > 0) {
+        const carryIds = carryRows.map((r: any) => r.id);
+        const placeholders = carryIds.map(() => '?').join(', ');
+        const [carryRes]: any = await db.query(
+          `UPDATE queue_tickets
+           SET carry_over_count = carry_over_count + 1,
+               salon_date = ?
+           WHERE id IN (${placeholders})
+             AND do_not_expire = TRUE
+             AND (salon_date IS NULL OR salon_date < ?)`,
+          [params.currentIstDate, ...carryIds, params.currentIstDate]
+        );
+        carriedOverCount = carryRes?.affectedRows || 0;
+        for (const row of carryRows) {
+          const mapped = mapTicketRow(row);
+          mapped.carryOverCount = (mapped.carryOverCount || 0) + 1;
+          mapped.salonDate = params.currentIstDate;
+          memoryStore.tickets.set(mapped.id, mapped);
+          affectedSalonIds.add(mapped.salonId);
+          await syncActiveCustomerCache(mapped);
+        }
+      }
+
+      return {
+        expiredTickets,
+        carriedOverCount,
+        affectedSalonIds: Array.from(affectedSalonIds),
+      };
+    }
+
+    const nowMs = now.getTime();
+    const cutoffMs = params.cutoffDate.getTime();
+
+    for (const ticket of memoryStore.tickets.values()) {
+      if (params.salonId && ticket.salonId !== params.salonId) continue;
+
+      if (ticket.doNotExpire && isActiveStatus(ticket.status)) {
+        if (!ticket.salonDate || ticket.salonDate < params.currentIstDate) {
+          ticket.carryOverCount = (ticket.carryOverCount || 0) + 1;
+          ticket.salonDate = params.currentIstDate;
+          memoryStore.tickets.set(ticket.id, ticket);
+          carriedOverCount++;
+          affectedSalonIds.add(ticket.salonId);
+          await syncActiveCustomerCache(ticket);
+        }
+        continue;
+      }
+
+      if (!EXPIRABLE_QUEUE_STATUSES.includes(ticket.status) || ticket.doNotExpire) {
+        continue;
+      }
+
+      const salon = memoryStore.salons.get(ticket.salonId);
+      if (salon && salon.autoExpireEnabled === false) continue;
+
+      const expMs = ticket.expiresAt ? Date.parse(ticket.expiresAt) : NaN;
+      const checkInMs = ticket.checkInTime ? Date.parse(ticket.checkInTime) : NaN;
+      const shouldExpire = !isNaN(expMs) ? expMs <= nowMs : (!isNaN(checkInMs) && checkInMs <= cutoffMs);
+
+      if (shouldExpire) {
+        ticket.status = 'EXPIRED';
+        ticket.expiredAt = nowIso;
+        memoryStore.tickets.set(ticket.id, ticket);
+        expiredTickets.push(ticket);
+        affectedSalonIds.add(ticket.salonId);
+        await syncActiveCustomerCache(ticket);
+      }
+    }
+
+    return {
+      expiredTickets,
+      carriedOverCount,
+      affectedSalonIds: Array.from(affectedSalonIds),
+    };
   },
 
   async updateTicketStylist(ticketId: string, stylistId: string | null): Promise<QueueTicket | null> {

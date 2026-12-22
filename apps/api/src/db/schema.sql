@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS salons (
   loyalty_reward_service_name VARCHAR(100) NULL,
   loyalty_cooldown_hours INT NOT NULL DEFAULT 4,
   loyalty_voucher_validity_days INT NOT NULL DEFAULT 90,
+  timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Kolkata',
+  closing_time VARCHAR(5) NOT NULL DEFAULT '23:59',
+  auto_expire_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -109,8 +112,8 @@ CREATE TABLE IF NOT EXISTS queue_tickets (
   selected_add_ons JSON NULL,
   total_price DECIMAL(10, 2) NOT NULL,
   total_duration_minutes INT NOT NULL,
-  status ENUM('WAITING', 'SUMMONED', 'IN_CHAIR', 'COMPLETED', 'SOFT_BUMPED', 'CANCELLED', 'NO_SHOW', 'PAUSED') DEFAULT 'WAITING',
-  source ENUM('QR_SCAN', 'BARBER_QUICK_ADD', 'RECEPTIONIST', 'REMOTE_WEB') DEFAULT 'QR_SCAN',
+  status ENUM('WAITING', 'SUMMONED', 'IN_CHAIR', 'COMPLETED', 'SOFT_BUMPED', 'CANCELLED', 'NO_SHOW', 'PAUSED', 'EXPIRED') DEFAULT 'WAITING',
+  source ENUM('QR_SCAN', 'BARBER_QUICK_ADD', 'RECEPTIONIST', 'REMOTE_WEB', 'APPOINTMENT') DEFAULT 'QR_SCAN',
   routing_preference ENUM('AUTO_FASTEST', 'SPECIFIC_STYLIST') DEFAULT 'AUTO_FASTEST',
   notes TEXT NULL,
   grooming_tags JSON NULL,
@@ -119,10 +122,22 @@ CREATE TABLE IF NOT EXISTS queue_tickets (
   summoned_time TIMESTAMP NULL,
   started_time TIMESTAMP NULL,
   completed_time TIMESTAMP NULL,
+  expires_at TIMESTAMP NULL,
+  expired_at TIMESTAMP NULL,
+  do_not_expire BOOLEAN NOT NULL DEFAULT FALSE,
+  do_not_expire_by VARCHAR(36) NULL,
+  do_not_expire_at TIMESTAMP NULL,
+  do_not_expire_reason VARCHAR(255) NULL,
+  carry_over_count INT NOT NULL DEFAULT 0,
+  salon_date DATE NULL,
+  appointment_id VARCHAR(64) NULL,
   payment_status ENUM('PENDING', 'CASH_PAID', 'ONLINE_PAID') DEFAULT 'PENDING',
   payment_amount DECIMAL(10, 2) NULL,
   INDEX idx_salon_status_time (salon_id, status, check_in_time),
-  INDEX idx_stylist_status (stylist_id, status)
+  INDEX idx_stylist_status (stylist_id, status),
+  INDEX idx_ticket_customer_phone (customer_phone),
+  INDEX idx_ticket_customer_id (customer_id),
+  INDEX idx_ticket_expiry (salon_id, status, do_not_expire, expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS service_logs (
@@ -426,8 +441,11 @@ CREATE TABLE IF NOT EXISTS appointments (
   gateway_order_id VARCHAR(128) NULL,
   gateway_payment_id VARCHAR(128) NULL,
   escrow_status ENUM('HELD', 'RELEASED_TO_OWNER', 'REFUNDED_TO_CUSTOMER', 'PARTIAL_SPLIT') NOT NULL DEFAULT 'HELD',
-  status ENUM('PENDING_PAYMENT', 'CONFIRMED', 'CHECKED_IN', 'IN_CHAIR', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'RESCHEDULED') NOT NULL DEFAULT 'PENDING_PAYMENT',
+  status ENUM('PENDING_PAYMENT', 'CONFIRMED', 'CHECKED_IN', 'IN_CHAIR', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'RESCHEDULED', 'EXPIRED') NOT NULL DEFAULT 'PENDING_PAYMENT',
   rescheduled_from_id VARCHAR(64) NULL,
+  payout_id VARCHAR(64) NULL,
+  settled_at TIMESTAMP NULL,
+  linked_ticket_id VARCHAR(36) NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_salon_slot (salon_id, scheduled_date, status),

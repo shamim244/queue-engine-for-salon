@@ -2,14 +2,118 @@ import { Elysia, t } from 'elysia';
 import { queueEngine } from '../engine/queue-engine';
 import { repository } from '../db/repository';
 import { notificationService } from '../notifications/whatsapp';
-import { authService } from '../auth/auth-service';
+import { authService, type AuthenticatedUser } from '../auth/auth-service';
 import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { parseAndValidateMobile } from '../security/phone-validator';
+import { extractSessionToken, requireAuthRole } from '../security/route-auth';
+import { cacheService } from '../cache/cache.service';
+import {
+  ACTIVE_QUEUE_STATUSES,
+  TERMINAL_QUEUE_STATUSES,
+  extractPhoneLast10,
+} from '../db/repositories/queue.repo';
+
+function maskPhoneNumber(phone?: string | null): string {
+  if (!phone || typeof phone !== 'string') return '';
+  const trimmed = phone.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 5) return '***';
+  return `${trimmed.slice(0, 5)} *** ${trimmed.slice(-2)}`;
+}
+
+function isCallerTicketOwner(
+  auth: AuthenticatedUser | null,
+  ticket: { customerId?: string | null; customerPhone?: string | null }
+): boolean {
+  if (!auth) return false;
+  if (auth.id && ticket.customerId && auth.id === ticket.customerId) return true;
+  const authLast10 = extractPhoneLast10(auth.phone);
+  const ticketLast10 = extractPhoneLast10(ticket.customerPhone);
+  return Boolean(authLast10 && ticketLast10 && authLast10 === ticketLast10);
+}
+
+function isAuthorizedSalonStaff(
+  auth: AuthenticatedUser | null,
+  salonId: string,
+  salon?: { ownerId?: string | null; organizationId?: string | null } | null
+): boolean {
+  if (!auth) return false;
+  if (auth.role === 'SUPER_ADMIN') return true;
+  if (!['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role)) return false;
+  if (auth.salonId && auth.salonId === salonId) return true;
+  if (salon?.ownerId && salon.ownerId === auth.id) return true;
+  if (Array.isArray(auth.branches) && auth.branches.some((b) => b.id === salonId)) return true;
+  if (auth.organizationId && salon?.organizationId && auth.organizationId === salon.organizationId) return true;
+  return false;
+}
+
+async function resolveOptionalAuth(headers: any, cookie: any): Promise<AuthenticatedUser | null> {
+  const token = extractSessionToken(headers, cookie);
+  if (!token) return null;
+  return await authService.validateSession(token);
+}
+
+async function handleDoNotExpireOverride(params: {
+  ticketId: string;
+  doNotExpire: boolean;
+  reason?: string;
+  headers: any;
+  cookie: any;
+  set: any;
+}) {
+  const guard = await requireAuthRole(params.headers, params.cookie, params.set, [
+    'STAFF',
+    'SALON_OWNER',
+    'BRANCH_MANAGER',
+    'SUPER_ADMIN',
+  ]);
+  if (!guard.ok) {
+    return guard.body;
+  }
+  const auth = guard.user;
+
+  const existing = await repository.getTicketById(params.ticketId);
+  if (!existing) {
+    params.set.status = 404;
+    return { success: false, message: 'Ticket not found' };
+  }
+
+  if (auth.role !== 'SUPER_ADMIN') {
+    const salon = await repository.getSalonById(existing.salonId);
+    if (!isAuthorizedSalonStaff(auth, existing.salonId, salon)) {
+      params.set.status = 403;
+      return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+    }
+  }
+
+  if (TERMINAL_QUEUE_STATUSES.includes(existing.status)) {
+    params.set.status = 400;
+    return {
+      success: false,
+      message: `Cannot update do-not-expire lock for ticket in ${existing.status} status`,
+    };
+  }
+
+  const updated = await queueEngine.setTicketDoNotExpire({
+    ticketId: existing.id,
+    doNotExpire: params.doNotExpire,
+    actorId: auth.id,
+    reason: params.reason,
+  });
+
+  return {
+    success: true,
+    ticket: updated,
+    message: params.doNotExpire
+      ? 'Ticket pinned against same-day auto-expiry'
+      : 'Ticket same-day expiry restored',
+  };
+}
 
 export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   // 1. Customer Check-in via Door QR
-  .post('/checkin', async ({ body, headers, set }) => {
+  .post('/checkin', async ({ body, headers, cookie, set }) => {
     try {
       const clientIp = rateLimiter.getClientIp(headers);
       const rateKey = `checkin:${clientIp}`;
@@ -21,17 +125,91 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { message: `Too many check-in requests. Please wait ${attempt.retryAfter} seconds.` };
       }
 
-      if (body.customerPhone) {
-        const phoneCheck = parseAndValidateMobile(body.customerPhone);
+      const auth = await resolveOptionalAuth(headers, cookie);
+      const customerId = auth?.role === 'CUSTOMER' ? auth.id : null;
+      let resolvedPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
+      if (!resolvedPhone && auth?.role === 'CUSTOMER' && auth.phone) {
+        resolvedPhone = auth.phone.trim();
+      }
+
+      if (resolvedPhone) {
+        const phoneCheck = parseAndValidateMobile(resolvedPhone);
         if (!phoneCheck.isValid) {
           set.status = 400;
           return { message: phoneCheck.error || 'Invalid 10-digit mobile number' };
         }
-        body.customerPhone = phoneCheck.normalizedPhone;
+        resolvedPhone = phoneCheck.normalizedPhone || resolvedPhone;
       }
 
-      const ticket = await queueEngine.checkIn(body as any);
-      return { success: true, ticket };
+      const salon = await repository.getSalonBySlug(body.salonSlug);
+      if (!salon) {
+        set.status = 400;
+        return { message: 'Salon not found' };
+      }
+
+      await queueEngine.expireOverdueTickets(salon.id).catch(() => {});
+
+      const last10 = extractPhoneLast10(resolvedPhone);
+      const identityKey = last10 || customerId;
+      const lockKey = identityKey ? `lock:checkin:${salon.id}:${identityKey}` : null;
+      let lockAcquired = false;
+
+      if (lockKey) {
+        lockAcquired = await cacheService.setNx(lockKey, '1', 10).catch(() => false);
+      }
+
+      try {
+        if (identityKey) {
+          let existingActive = await repository.findActiveDuplicateTicket(salon.id, {
+            customerId,
+            customerPhone: resolvedPhone || undefined,
+          });
+
+          // If cached/stale sweep left an overdue non-exempt ticket inside the 45s throttle window, force expire it
+          if (
+            existingActive &&
+            !existingActive.doNotExpire &&
+            existingActive.expiresAt &&
+            Date.parse(existingActive.expiresAt) <= Date.now()
+          ) {
+            await queueEngine.expireOverdueTickets(salon.id, { force: true }).catch(() => {});
+            existingActive = await repository.findActiveDuplicateTicket(salon.id, {
+              customerId,
+              customerPhone: resolvedPhone || undefined,
+            });
+          }
+
+          if (existingActive) {
+            set.status = 409;
+            return {
+              success: false,
+              code: 'DUPLICATE_ACTIVE_TICKET',
+              message: 'You already have an active queue ticket at this salon.',
+              activeTicket: existingActive,
+            };
+          }
+
+          if (lockKey && !lockAcquired) {
+            set.status = 409;
+            return {
+              success: false,
+              code: 'DUPLICATE_ACTIVE_TICKET',
+              message: 'You already have an active queue ticket at this salon.',
+            };
+          }
+        }
+
+        const ticket = await queueEngine.checkIn({
+          ...body,
+          customerPhone: resolvedPhone,
+          customerId,
+        });
+        return { success: true, ticket };
+      } finally {
+        if (lockKey && lockAcquired) {
+          await cacheService.del(lockKey).catch(() => {});
+        }
+      }
     } catch (err: any) {
       set.status = 400;
       return { message: err.message };
@@ -40,7 +218,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
     body: t.Object({
       salonSlug: t.String({ maxLength: 100 }),
       customerName: t.String({ minLength: 1, maxLength: 80 }),
-      customerPhone: t.Optional(t.String({ maxLength: 25 })),
+      customerPhone: t.Optional(t.Nullable(t.String({ maxLength: 25 }))),
       serviceId: t.String({ maxLength: 64 }),
       addOnIds: t.Optional(t.Array(t.String({ maxLength: 64 }), { maxItems: 10 })),
       stylistId: t.Optional(t.Nullable(t.String({ maxLength: 64 }))),
@@ -75,12 +253,99 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
     })
   })
 
-  // 3. Get Active Queue for a Salon
-  .get('/active/:salonId', async ({ params }) => {
-    const tickets = await repository.getActiveTickets(params.salonId);
+  // 3. Get Active Queue for a Salon (PII-masked for public displays/guests; full phone for authorized salon staff/owner)
+  .get('/active/:salonId', async ({ params, headers, cookie }) => {
+    const salon =
+      (await repository.getSalonById(params.salonId).catch(() => null)) ||
+      (await repository.getSalonBySlug(params.salonId).catch(() => null));
+    const targetSalonId = salon?.id || params.salonId;
+    const rawTickets = await repository.getActiveTickets(targetSalonId);
+    const auth = await resolveOptionalAuth(headers, cookie);
+    const canViewPii = isAuthorizedSalonStaff(auth, targetSalonId, salon);
+
+    const tickets = rawTickets.map((t) => {
+      const isMine = isCallerTicketOwner(auth, t);
+      if (canViewPii || isMine) {
+        return { ...t, isMine };
+      }
+      return {
+        ...t,
+        customerPhone: maskPhoneNumber(t.customerPhone),
+        isMine: false,
+      };
+    });
+
     return {
       count: tickets.length,
       tickets,
+    };
+  })
+
+  // 3a. Authenticated Consumer Active Ticket Restore (Across All Salons or Filtered by Salon)
+  .get('/my-active', async ({ query, headers, cookie, set }) => {
+    const auth = await resolveOptionalAuth(headers, cookie);
+    if (!auth) {
+      set.status = 401;
+      return { success: false, message: 'Unauthorized: Valid session required' };
+    }
+
+    let targetSalonId: string | null = null;
+    if (query?.salonId) {
+      const byId = await repository.getSalonById(String(query.salonId)).catch(() => null);
+      targetSalonId = byId ? byId.id : String(query.salonId);
+    } else if (query?.slug) {
+      const bySlug = await repository.getSalonBySlug(String(query.slug)).catch(() => null);
+      targetSalonId = bySlug ? bySlug.id : null;
+    }
+
+    // Trigger lazy expiry sweep before returning active tickets
+    await queueEngine.expireOverdueTickets(targetSalonId || undefined).catch(() => {});
+
+    const rawActive = await repository.getActiveTicketsByCustomer({
+      customerId: auth.id,
+      phone: auth.phone,
+    });
+    const allSalons = await repository.getAllSalons();
+    const activeBySalonCache = new Map<string, any[]>();
+
+    const activeTickets = await Promise.all(
+      rawActive
+        .filter((t) => ACTIVE_QUEUE_STATUSES.includes(t.status))
+        .map(async (t) => {
+          const salon = allSalons.find((s) => s.id === t.salonId);
+          const stylist = salon?.stylists.find((st) => st.id === t.stylistId);
+
+          if (!activeBySalonCache.has(t.salonId)) {
+            const salonQueue = await repository.getActiveTickets(t.salonId, { skipExpiry: true });
+            activeBySalonCache.set(t.salonId, salonQueue);
+          }
+          const salonQueue = activeBySalonCache.get(t.salonId) || [];
+          const matchedInQueue = salonQueue.find((q) => q.id === t.id);
+          const waitingList = salonQueue.filter((q) =>
+            ['WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED'].includes(q.status)
+          );
+          const idx = waitingList.findIndex((q) => q.id === t.id);
+
+          return {
+            ...t,
+            ...(matchedInQueue || {}),
+            positionInQueue: idx >= 0 ? idx + 1 : matchedInQueue?.positionInQueue || t.positionInQueue,
+            salonName: salon?.name || 'Engine Que Salon',
+            salonSlug: salon?.slug || 'salon',
+            stylistName: stylist?.name || 'Master Barber',
+            isMine: true,
+          };
+        })
+    );
+
+    const activeTicketForSalon = targetSalonId
+      ? activeTickets.find((t) => t.salonId === targetSalonId) || null
+      : null;
+
+    return {
+      success: true,
+      activeTickets,
+      activeTicketForSalon,
     };
   })
 
@@ -95,13 +360,21 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 4. Get Ticket Details by ID
-  .get('/ticket/:ticketId', async ({ params, set }) => {
-    const ticket = await repository.getTicketById(params.ticketId);
+  .get('/ticket/:ticketId', async ({ params, headers, cookie, set }) => {
+    let ticket = await repository.getTicketById(params.ticketId);
     if (!ticket) {
       set.status = 404;
       return { message: 'Ticket not found' };
     }
-    return ticket;
+    const { expiredCount } = await queueEngine.expireOverdueTickets(ticket.salonId).catch(() => ({ expiredCount: 0 }));
+    if (expiredCount > 0) {
+      ticket = (await repository.getTicketById(params.ticketId)) || ticket;
+    }
+    const auth = await resolveOptionalAuth(headers, cookie);
+    return {
+      ...ticket,
+      isMine: isCallerTicketOwner(auth, ticket),
+    };
   })
 
   // 5. Barber 1-Tap [CALL NEXT]
@@ -325,7 +598,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { success: false, message: 'Ticket not found' };
       }
 
-      if (['COMPLETED', 'CANCELLED', 'NO_SHOW'].includes(existing.status)) {
+      if (TERMINAL_QUEUE_STATUSES.includes(existing.status)) {
         set.status = 400;
         return { success: false, message: `Ticket is already ${existing.status.toLowerCase()}` };
       }
@@ -704,23 +977,34 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
       };
     });
 
-    let active = enrichedTickets.find((t) =>
-      ['WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED'].includes(t.status)
-    ) || null;
+    let activeTicketsList = enrichedTickets.filter((t) =>
+      ACTIVE_QUEUE_STATUSES.includes(t.status)
+    );
 
-    if (active) {
-      const activeSalonTickets = await repository.getActiveTickets(active.salonId);
-      const waitingList = activeSalonTickets.filter((t) =>
-        ['WAITING', 'SUMMONED', 'SOFT_BUMPED'].includes(t.status)
-      );
-      const idx = waitingList.findIndex((t) => t.id === active!.id);
-      if (idx >= 0) {
-        active.positionInQueue = idx + 1;
-      }
-    }
+    const salonQueues = new Map<string, any[]>();
+    activeTicketsList = await Promise.all(
+      activeTicketsList.map(async (item) => {
+        if (!salonQueues.has(item.salonId)) {
+          const activeSalonTickets = await repository.getActiveTickets(item.salonId, { skipExpiry: true });
+          salonQueues.set(item.salonId, activeSalonTickets);
+        }
+        const activeSalonTickets = salonQueues.get(item.salonId) || [];
+        const waitingList = activeSalonTickets.filter((t) =>
+          ['WAITING', 'SUMMONED', 'SOFT_BUMPED', 'PAUSED'].includes(t.status)
+        );
+        const idx = waitingList.findIndex((t) => t.id === item.id);
+        return {
+          ...item,
+          positionInQueue: idx >= 0 ? idx + 1 : item.positionInQueue,
+          notes: item.notes ?? null,
+          groomingTags: item.groomingTags ?? [],
+        };
+      })
+    );
 
+    const active = activeTicketsList[0] || null;
     const history = enrichedTickets.filter((t) =>
-      ['COMPLETED', 'CANCELLED'].includes(t.status)
+      TERMINAL_QUEUE_STATUSES.includes(t.status)
     );
 
     const completed = enrichedTickets.filter((t) => t.status === 'COMPLETED');
@@ -730,10 +1014,46 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
       success: true,
       phone: rawPhone,
       activeTicket: active,
+      activeTickets: activeTicketsList,
       history,
       totalVisits: completed.length,
       stampsCount: completed.length % 6,
       totalSpent,
     };
+  })
+
+  // 14. Staff/Owner "Do Not Expire" Toggle (PATCH /api/queue/ticket/:ticketId/do-not-expire)
+  .patch('/ticket/:ticketId/do-not-expire', async ({ params, body, headers, cookie, set }) => {
+    return await handleDoNotExpireOverride({
+      ticketId: params.ticketId,
+      doNotExpire: body.doNotExpire,
+      reason: body.reason,
+      headers,
+      cookie,
+      set,
+    });
+  }, {
+    body: t.Object({
+      doNotExpire: t.Boolean(),
+      reason: t.Optional(t.String({ maxLength: 240 })),
+    }),
+  })
+
+  // 14b. Alias POST /api/queue/do-not-expire
+  .post('/do-not-expire', async ({ body, headers, cookie, set }) => {
+    return await handleDoNotExpireOverride({
+      ticketId: body.ticketId,
+      doNotExpire: body.doNotExpire,
+      reason: body.reason,
+      headers,
+      cookie,
+      set,
+    });
+  }, {
+    body: t.Object({
+      ticketId: t.String({ minLength: 1, maxLength: 64 }),
+      doNotExpire: t.Boolean(),
+      reason: t.Optional(t.String({ maxLength: 240 })),
+    }),
   });
 
