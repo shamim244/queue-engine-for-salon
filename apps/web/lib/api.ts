@@ -498,6 +498,7 @@ export interface AuthUser {
   phone?: string | null;
   email?: string | null;
   pin?: string | null;
+  hasPassword?: boolean;
   status: "ACTIVE" | "SUSPENDED" | "TERMINATED" | "INACTIVE";
   salonName?: string | null;
   organizationName?: string | null;
@@ -1512,6 +1513,7 @@ export const api = {
       update: (
         id: string,
         data: {
+          username?: string;
           fullName?: string;
           email?: string;
           phone?: string;
@@ -1538,6 +1540,34 @@ export const api = {
         request<{ success: boolean; message: string }>(`/api/admin/users/${id}`, {
           method: "DELETE",
         }),
+    },
+
+    profile: {
+      get: () =>
+        request<{ success: boolean; profile: AuthUser }>("/api/admin/profile"),
+
+      update: (data: {
+        fullName?: string;
+        username?: string;
+        email?: string;
+        phone?: string;
+      }) =>
+        request<{ success: boolean; profile: AuthUser; message: string }>(
+          "/api/admin/profile",
+          {
+            method: "PATCH",
+            body: JSON.stringify(data),
+          }
+        ),
+
+      changePassword: (data: { currentPassword: string; newPassword: string }) =>
+        request<{ success: boolean; message: string }>(
+          "/api/admin/profile/password",
+          {
+            method: "POST",
+            body: JSON.stringify(data),
+          }
+        ),
     },
   },
 

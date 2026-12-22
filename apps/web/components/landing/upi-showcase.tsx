@@ -81,7 +81,7 @@ export const UpiShowcase: React.FC<SectionProps> = ({ config }) => {
   };
 
   return (
-    <section id="upi" className="py-24 bg-[#080d0a] border-y border-slate-800/80 relative overflow-hidden">
+    <section id="upi" className="py-24 bg-[#080d0a]/75 backdrop-blur-[1px] border-y border-slate-800/80 relative overflow-hidden">
       {/* Warm Ambient Studio Halos */}
       <div className="absolute top-1/2 right-1/4 w-[550px] h-[350px] bg-gradient-to-r from-amber-600/10 via-emerald-600/15 to-transparent blur-[140px] pointer-events-none rounded-full" />
 
@@ -107,6 +107,8 @@ export const UpiShowcase: React.FC<SectionProps> = ({ config }) => {
             <img
               src="/landing/salon_counter_upi_stand.jpg"
               alt="Salon Reception Counter with Acrylic NPCI UPI QR Stand and Soundbox Speaker"
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover group-hover:scale-102 transition-transform duration-700"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent pointer-events-none" />

@@ -55,6 +55,7 @@ describe("Salon Thematic 2.5D Components Suite (TDD)", () => {
     expect(html).toContain("Lobby Departure TV");
     expect(html).toContain("Sub-15ms");
     expect(html).toContain("Acrylic Door Stand");
+    expect(html).toContain('loading="lazy"');
   });
 
   it("should render SalonServicesMarquee with authentic grooming packages and pricing", async () => {
@@ -90,6 +91,11 @@ describe("Salon Thematic 2.5D Components Suite (TDD)", () => {
     expect(html).toContain("Simulate 1-Tap Barber Call Next");
     expect(html).toContain("Quick Focus:");
     expect(html).toContain("Zero Wash-Hand Friction");
+    expect(html).toContain("Door QR Acrylic Stand");
+    expect(html).toContain('data-hotspot-id="tablet"');
+    expect(html).toContain('data-station-stage="stabilized"');
+    expect(html).toContain('fetchPriority="high"');
+    expect(html).not.toContain("-mt-5");
   });
 
   it("should render RoiCalculator with sliding number tally and salon economics", async () => {
@@ -158,6 +164,7 @@ describe("Salon Thematic 2.5D Components Suite (TDD)", () => {
     expect(html).toContain("Elite Enterprise");
     expect(html).toContain("Neighborhood Tier");
     expect(html).toContain("Busy Studio Tier");
+    expect(html).toContain('loading="lazy"');
   });
 
   it("should render LandingNavbar and LandingFooter with salon branding and navigation links", async () => {
@@ -168,7 +175,9 @@ describe("Salon Thematic 2.5D Components Suite (TDD)", () => {
       <LandingNavbar config={DEFAULT_LANDING_CONFIG} />
     );
     expect(navHtml).toContain("Salon OS");
-    expect(navHtml).toContain("Chair Simulator");
+    expect(navHtml).toContain("href=\"#services\"");
+    expect(navHtml).toContain("href=\"#app-snaps\"");
+    expect(navHtml).toContain("aria-label=\"Toggle salon navigation menu\"");
 
     const footerHtml = renderToString(
       <LandingFooter config={DEFAULT_LANDING_CONFIG} />

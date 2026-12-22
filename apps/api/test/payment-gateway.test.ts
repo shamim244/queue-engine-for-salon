@@ -8,6 +8,7 @@ import { paymentRepo } from '../src/db/repositories/payment.repo';
 import { planRepo } from '../src/db/repositories/plan.repo';
 import { organizationRepo } from '../src/db/repositories/organization.repo';
 import { isMySqlConnected, getDb } from '../src/db/mysql';
+import { authService } from '../src/auth/auth-service';
 import type { PaymentOrder, CreatePlanPayload } from '../src/engine/types';
 
 describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests', () => {
@@ -419,10 +420,14 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       expect(configJson.config.upiVpa).toBeDefined();
 
       // 2. Admin updates config (e.g. custom UPI ID)
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+      const adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
+
       const updateConfigRes = await app.handle(
         new Request('http://localhost/api/payments/admin/config', {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             upiVpa: 'sandybarber@okaxis',
             upiMerchantName: 'Sandy Luxury Salons',
@@ -487,7 +492,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
 
       // 6. Admin fetches pending approval orders
       const pendingRes = await app.handle(
-        new Request('http://localhost/api/payments/admin/pending', { method: 'GET' })
+        new Request('http://localhost/api/payments/admin/pending', { method: 'GET', headers: adminHeaders })
       );
       expect(pendingRes.status).toBe(200);
       const pendingJson = await pendingRes.json();
@@ -501,7 +506,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const approveRes = await app.handle(
         new Request('http://localhost/api/payments/admin/approve', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             orderId: order.orderId,
             adminId: 'admin_sandy',
@@ -554,7 +559,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const rejectRes = await app.handle(
         new Request('http://localhost/api/payments/admin/reject', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             orderId: order2.orderId,
             reason: 'Payment not received in cash drawer',

@@ -1,15 +1,22 @@
 import { Elysia, t } from 'elysia';
 import { securityRepo } from '../db/repositories/security.repo';
+import { requireAuthRole } from '../security/route-auth';
 
 export const securityRoutes = new Elysia({ prefix: '/api/admin/security' })
-  .get('/settings', async () => {
+  .get('/settings', async ({ headers, cookie, set }) => {
+    const auth = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!auth.ok) return auth.body;
+
     const settings = await securityRepo.getSettings();
     return {
       success: true,
       settings,
     };
   })
-  .put('/settings', async ({ body }) => {
+  .put('/settings', async ({ body, headers, cookie, set }) => {
+    const auth = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!auth.ok) return auth.body;
+
     const updated = await securityRepo.updateSettings(body as any);
     return {
       success: true,

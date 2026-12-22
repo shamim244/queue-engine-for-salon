@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useRef, useState, useEffect } from "react";
-import { cn } from "@/lib/utils";
+import React from "react";
+import { motion } from "motion/react";
 
-interface ContainerScrollProps {
+export interface ContainerScrollProps {
   titleComponent: string | React.ReactNode;
   children: React.ReactNode;
   className?: string;
@@ -12,98 +12,54 @@ interface ContainerScrollProps {
 export const ContainerScroll: React.FC<ContainerScrollProps> = ({
   titleComponent,
   children,
-  className,
+  className = "",
 }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLDivElement>(null);
-  const [isMobile, setIsMobile] = useState(false);
-
-  useEffect(() => {
-    const checkMobile = () => {
-      setIsMobile(window.innerWidth <= 768);
-    };
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-    return () => window.removeEventListener("resize", checkMobile);
-  }, []);
-
-  useEffect(() => {
-    let animationFrameId: number;
-
-    const handleScroll = () => {
-      if (!containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const windowHeight = window.innerHeight;
-
-      // Progress: 0 (when top enters bottom of viewport) to 1 (when bottom reaches center)
-      const totalDistance = windowHeight + rect.height * 0.5;
-      const currentProgress = (windowHeight - rect.top) / totalDistance;
-      const progress = Math.min(1, Math.max(0, currentProgress));
-
-      const maxRotate = isMobile ? 10 : 20;
-      const rotateX = maxRotate * (1 - progress);
-      const minScale = isMobile ? 0.88 : 0.95;
-      const scale = minScale + (1 - minScale) * progress;
-      const translateY = -60 * progress;
-
-      if (cardRef.current) {
-        cardRef.current.style.transform = `rotateX(${rotateX}deg) scale(${scale})`;
-      }
-      if (headerRef.current) {
-        headerRef.current.style.transform = `translateY(${translateY}px)`;
-      }
-    };
-
-    const onScroll = () => {
-      cancelAnimationFrame(animationFrameId);
-      animationFrameId = requestAnimationFrame(handleScroll);
-    };
-
-    window.addEventListener("scroll", onScroll, { passive: true });
-    handleScroll();
-
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      cancelAnimationFrame(animationFrameId);
-    };
-  }, [isMobile]);
-
   return (
     <div
-      ref={containerRef}
-      className={cn(
-        "min-h-[45rem] md:min-h-[58rem] flex items-center justify-center relative p-2 md:p-10 overflow-hidden",
-        className
-      )}
+      data-station-stage="stabilized"
+      className={`flex items-start justify-center relative px-2 pt-2 pb-6 sm:px-6 sm:pt-4 sm:pb-10 md:px-10 ${className}`}
     >
-      <div
-        className="py-4 md:py-12 w-full relative"
-        style={{
-          perspective: "1000px",
-        }}
-      >
-        <div
-          ref={headerRef}
-          className="max-w-5xl mx-auto text-center px-4 mb-8 transition-transform duration-75 ease-out will-change-transform"
-        >
-          {titleComponent}
-        </div>
-
-        <div
-          ref={cardRef}
-          style={{
-            transformStyle: "preserve-3d",
-            boxShadow:
-              "0 20px 50px -10px rgba(16, 185, 129, 0.2), 0 0 0 1px rgba(255, 255, 255, 0.08)",
-          }}
-          className="max-w-5xl -mt-6 sm:-mt-8 mx-auto w-full border border-slate-700/80 p-2 sm:p-5 bg-slate-950/90 rounded-3xl backdrop-blur-2xl transition-transform duration-75 ease-out will-change-transform"
-        >
-          <div className="h-full w-full rounded-2xl overflow-hidden bg-slate-900/60">
-            {children}
-          </div>
-        </div>
+      <div className="w-full relative space-y-4 sm:space-y-5" style={{ perspective: "1200px" }}>
+        <Header titleComponent={titleComponent} />
+        <Card>{children}</Card>
       </div>
     </div>
+  );
+};
+
+export const Header: React.FC<{
+  translateY?: unknown;
+  titleComponent: string | React.ReactNode;
+}> = ({ titleComponent }) => {
+  return (
+    <div className="max-w-5xl mx-auto text-center px-2">
+      {titleComponent}
+    </div>
+  );
+};
+
+export const Card: React.FC<{
+  rotateX?: unknown;
+  scale?: unknown;
+  children: React.ReactNode;
+}> = ({ children }) => {
+  return (
+    <motion.div
+      initial={{ opacity: 0.94, y: 12 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.08 }}
+      transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+      style={{
+        boxShadow:
+          "0 20px 45px -15px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(245, 158, 11, 0.14)",
+      }}
+      className="max-w-6xl mx-auto w-full border border-zinc-700/90 p-1.5 sm:p-3 bg-[#141417]/95 rounded-[20px] sm:rounded-[28px] shadow-2xl relative overflow-hidden"
+    >
+      {/* Brushed Brass Hairline Accent */}
+      <div className="absolute inset-0 pointer-events-none rounded-[20px] sm:rounded-[28px] border border-amber-500/20" />
+      <div className="h-full w-full overflow-hidden rounded-[15px] sm:rounded-[22px] bg-zinc-950 border border-zinc-800/80">
+        {children}
+      </div>
+    </motion.div>
   );
 };

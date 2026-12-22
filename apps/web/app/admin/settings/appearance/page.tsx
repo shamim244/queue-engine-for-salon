@@ -63,10 +63,18 @@ const defaultAppearanceState: AppearanceFormState = {
   landingPageConfig: {
     activeTemplate: "2_5D_SCROLL",
     enabledSections: [
+      "crowd_hero",
+      "workflow_circuit",
+      "glass_folders",
+      "hardware_rail",
+      "services_marquee",
       "simulator",
+      "app_snaps",
+      "features",
       "tv_mirror",
       "upi_showcase",
       "roi_calculator",
+      "testimonials",
       "pricing",
       "partner_banner",
       "faq",
@@ -141,10 +149,18 @@ const tvModes = [
 ];
 
 const availableSections: Array<{ id: string; label: string; desc: string }> = [
+  { id: "crowd_hero", label: "Live Walk-In Crowd Hero", desc: "Animated sidewalk rush & Chai-break simulation" },
+  { id: "workflow_circuit", label: "5-Node Workflow Circuit", desc: "Animated beam connecting QR, Engine, Chairs & TV" },
+  { id: "glass_folders", label: "Glass Service Vaults", desc: "Frosted glass folder stacks for salon menus" },
+  { id: "hardware_rail", label: "Hardware & Station Rail", desc: "1D sliding equipment gallery with 3D lift" },
+  { id: "services_marquee", label: "3D Services Marquee", desc: "Continuous horizontal salon package ribbon" },
   { id: "simulator", label: "Queue Simulator", desc: "Interactive 'Call Next' simulator widget" },
+  { id: "app_snaps", label: "Live Route Snapshots", desc: "Preview captures of /tv, /me, /queue, /station & /book" },
+  { id: "features", label: "Feature Matrix", desc: "Complete salon operating system capabilities" },
   { id: "tv_mirror", label: "TV Mirror Preview", desc: "Airport departure board lounge showcase" },
   { id: "upi_showcase", label: "0% UPI Checkout", desc: "Client-side dynamic NPCI QR payment demo" },
   { id: "roi_calculator", label: "ROI Walk-Out Calculator", desc: "Interactive lost client cash slider" },
+  { id: "testimonials", label: "Owner & Client Reviews", desc: "Verified Indian salon owner & patron testimonials" },
   { id: "pricing", label: "Pricing Tables", desc: "Starter, Pro, and Elite tier cards" },
   { id: "partner_banner", label: "Partner Callout Banner", desc: "Pre-footer 30% affiliate recruitment" },
   { id: "faq", label: "Owner FAQ Accordion", desc: "Collapsible questions addressing objections" },

@@ -9,6 +9,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Tag,
   Plus,
@@ -25,6 +26,8 @@ export default function AdminCouponsPage() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [couponToDelete, setCouponToDelete] = useState<string | null>(null);
+  const [deletingCoupon, setDeletingCoupon] = useState(false);
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // New coupon state
@@ -88,16 +91,24 @@ export default function AdminCouponsPage() {
     }
   };
 
-  const handleDeleteCoupon = async (couponId: string) => {
-    if (!window.confirm("Are you sure you want to deactivate/delete this coupon code?")) return;
+  const handleDeleteCoupon = (couponId: string) => {
+    setCouponToDelete(couponId);
+  };
+
+  const confirmDeleteCoupon = async () => {
+    if (!couponToDelete) return;
+    setDeletingCoupon(true);
     try {
-      const res = await api.coupons.delete(couponId);
+      const res = await api.coupons.delete(couponToDelete);
       if (res && res.success) {
-        setCoupons((prev) => prev.filter((c) => c.id !== couponId));
+        setCoupons((prev) => prev.filter((c) => c.id !== couponToDelete));
         showToast("success", "Coupon code removed");
+        setCouponToDelete(null);
       }
     } catch (err: any) {
       showToast("error", err.message || "Failed to remove coupon");
+    } finally {
+      setDeletingCoupon(false);
     }
   };
 
@@ -344,6 +355,16 @@ export default function AdminCouponsPage() {
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(couponToDelete)}
+        onOpenChange={(open) => !open && setCouponToDelete(null)}
+        title="Remove Coupon Code"
+        description="Are you sure you want to deactivate and remove this coupon code?"
+        confirmLabel="Remove Coupon"
+        loading={deletingCoupon}
+        onConfirm={confirmDeleteCoupon}
+      />
     </div>
   );
 }

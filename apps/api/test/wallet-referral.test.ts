@@ -7,6 +7,7 @@ import { referralService } from '../src/wallet/referral.service';
 import { paymentService } from '../src/payment/payment.service';
 import { planRepo } from '../src/db/repositories/plan.repo';
 import { isMySqlConnected, getDb } from '../src/db/mysql';
+import { authService } from '../src/auth/auth-service';
 
 import { memoryStore } from '../src/db/repositories/store';
 
@@ -513,10 +514,15 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
     });
 
     it('POST /api/wallets/credit should credit wallet via API', async () => {
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
       const res = await app.handle(
         new Request('http://localhost/api/wallets/credit', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminAuth?.session?.token || ''}`,
+          },
           body: JSON.stringify({
             walletType: 'OWNER',
             identifier: testOrg1,

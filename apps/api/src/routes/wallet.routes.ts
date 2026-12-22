@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia';
 import { walletService } from '../wallet/wallet.service';
+import { requireAuthRole } from '../security/route-auth';
 
 export const walletRoutes = new Elysia({ prefix: '/api/wallets' })
   // 1. Get Wallet Balance
@@ -71,7 +72,10 @@ export const walletRoutes = new Elysia({ prefix: '/api/wallets' })
   // 3. Admin Top-up / Promotional Credit
   .post(
     '/credit',
-    async ({ body, set }) => {
+    async ({ body, headers, cookie, set }) => {
+      const auth = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+      if (!auth.ok) return auth.body;
+
       try {
         const result = await walletService.creditBonus({
           walletType: body.walletType as any,

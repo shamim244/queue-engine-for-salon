@@ -9,7 +9,7 @@ import type { SectionProps } from "./types";
 
 export const PartnerBanner: React.FC<SectionProps> = ({ config }) => {
   return (
-    <section className="py-16 bg-[#080d0a] border-y border-slate-800/80 relative overflow-hidden">
+    <section className="py-16 bg-[#080d0a]/75 backdrop-blur-[1px] border-y border-slate-800/80 relative overflow-hidden">
       {/* Background Studio Glow */}
       <div className="absolute top-1/2 left-1/3 -translate-y-1/2 w-[600px] h-[300px] bg-gradient-to-r from-amber-600/10 via-emerald-600/10 to-transparent blur-[140px] pointer-events-none rounded-full" />
 

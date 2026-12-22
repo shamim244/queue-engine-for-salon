@@ -1,7 +1,14 @@
 import { Elysia, t } from 'elysia';
 import { repository } from '../db/repository';
+import { requireAuthRole } from '../security/route-auth';
 
 export const planRoutes = new Elysia({ prefix: '/api/plans' })
+  .onBeforeHandle(async ({ request, headers, cookie, set }) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+      const auth = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+      if (!auth.ok) return auth.body;
+    }
+  })
   // 1. Get All Plans
   .get(
     '/',

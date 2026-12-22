@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'bun:test';
 import { Elysia } from 'elysia';
 import { partnerRepo } from '../../src/db/repositories/partner.repo';
 import { adminRoutes } from '../../src/routes/admin.routes';
+import { issuePartnerSessionToken } from '../../src/routes/partner.routes';
 
 const app = new Elysia().use(adminRoutes);
 
@@ -77,8 +78,7 @@ describe('Suite 8: Universal Wizard Bilateral Discount Engine', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-partner-id': partnerId,
-          'Authorization': `Bearer part_sess_${partnerId}_${Date.now()}`,
+          'Authorization': `Bearer ${issuePartnerSessionToken(partnerId)}`,
         },
         body: JSON.stringify({
           name: 'Assisted Test Salon',

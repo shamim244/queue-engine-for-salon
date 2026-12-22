@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { Elysia } from 'elysia';
-import { partnerRoutes } from '../../src/routes/partner.routes';
+import { partnerRoutes, issuePartnerSessionToken } from '../../src/routes/partner.routes';
 import { partnerRepo } from '../../src/db/repositories/partner.repo';
 import { repository } from '../../src/db/repository';
 import { organizationRepo } from '../../src/db/repositories/organization.repo';
@@ -52,10 +52,12 @@ describe('Partner Salons Telemetry & Visibility Flow', () => {
       referralCodeUsed: 'VIKRAM20',
     });
 
+    const partnerHeaders = { Authorization: `Bearer ${issuePartnerSessionToken(partner.id)}` };
+
     // 3. Test initial state (FREE testing)
     const initialRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me/salons', {
-        headers: { 'x-partner-id': partner.id },
+        headers: partnerHeaders,
       })
     );
     expect(initialRes.status).toBe(200);
@@ -92,7 +94,7 @@ describe('Partner Salons Telemetry & Visibility Flow', () => {
 
     const pendingRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me/salons', {
-        headers: { 'x-partner-id': partner.id },
+        headers: partnerHeaders,
       })
     );
     const pendingData = await pendingRes.json();
@@ -135,7 +137,7 @@ describe('Partner Salons Telemetry & Visibility Flow', () => {
     // 6. Check updated partner telemetry
     const approvedRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me/salons', {
-        headers: { 'x-partner-id': partner.id },
+        headers: partnerHeaders,
       })
     );
     const approvedData = await approvedRes.json();

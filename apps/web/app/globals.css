@@ -16,6 +16,51 @@
     height: 0;
   }
 
+  /* Continuous GPU pedestrian sidewalk lanes for Salon Crowd Hero */
+  @keyframes crowd-walk-ltr {
+    0% {
+      transform: translate3d(-50%, 0, 0);
+    }
+    100% {
+      transform: translate3d(0%, 0, 0);
+    }
+  }
+
+  @keyframes crowd-walk-rtl {
+    0% {
+      transform: translate3d(0%, 0, 0);
+    }
+    100% {
+      transform: translate3d(-50%, 0, 0);
+    }
+  }
+
+  .animate-crowd-ltr {
+    animation: crowd-walk-ltr 26s linear infinite;
+    will-change: transform;
+  }
+
+  .animate-crowd-rtl {
+    animation: crowd-walk-rtl 30s linear infinite;
+    will-change: transform;
+  }
+
+  .group:hover .animate-crowd-ltr,
+  .group:hover .animate-crowd-rtl {
+    animation-play-state: paused;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-crowd-ltr,
+    .animate-crowd-rtl,
+    .animate-marquee,
+    .animate-marquee-vertical,
+    .animate-pulse,
+    .animate-ping {
+      animation: none !important;
+    }
+  }
+
   /* Sleek modern custom scrollbar for dark UI */
   .custom-scrollbar {
     scrollbar-width: thin;

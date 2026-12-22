@@ -9,6 +9,7 @@ import { Card, CardHeader, CardTitle, CardContent, CardDescription, CardFooter }
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { CreatePlanModal, ALL_PLAN_FEATURES } from "@/components/admin/billing/create-plan-modal";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Sparkles,
   Plus,
@@ -35,6 +36,8 @@ export default function SubscriptionPlansStudioPage() {
   const [loading, setLoading] = useState(true);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<SubscriptionPlan | null>(null);
+  const [planToArchive, setPlanToArchive] = useState<SubscriptionPlan | null>(null);
+  const [archivingPlan, setArchivingPlan] = useState(false);
   const [toast, setToast] = useState<{ type: "success" | "error" | "info"; message: string } | null>(null);
 
   const showToast = (type: "success" | "error" | "info", message: string) => {
@@ -60,18 +63,24 @@ export default function SubscriptionPlansStudioPage() {
     loadPlans();
   }, []);
 
-  const handleArchivePlan = async (plan: SubscriptionPlan) => {
-    if (!window.confirm(`Are you sure you want to archive plan "${plan.name}"?`)) {
-      return;
-    }
+  const handleArchivePlan = (plan: SubscriptionPlan) => {
+    setPlanToArchive(plan);
+  };
+
+  const confirmArchivePlan = async () => {
+    if (!planToArchive) return;
+    setArchivingPlan(true);
     try {
-      const res = await api.plans.archive(plan.id);
+      const res = await api.plans.archive(planToArchive.id);
       if (res.success) {
-        showToast("success", `Plan "${plan.name}" archived successfully!`);
+        showToast("success", `Plan "${planToArchive.name}" archived successfully!`);
+        setPlanToArchive(null);
         loadPlans();
       }
     } catch (err: any) {
       showToast("error", err.message || "Failed to archive plan");
+    } finally {
+      setArchivingPlan(false);
     }
   };
 
@@ -316,6 +325,17 @@ export default function SubscriptionPlansStudioPage() {
         }}
         editingPlan={editingPlan}
         showToast={(msg, type) => showToast(type, msg)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(planToArchive)}
+        onOpenChange={(open) => !open && setPlanToArchive(null)}
+        title="Archive Subscription Plan"
+        description={`Are you sure you want to archive plan "${planToArchive?.name || ""}"? Existing subscribers remain unaffected, but new signups will not see this tier.`}
+        confirmLabel="Archive Plan"
+        variant="warning"
+        loading={archivingPlan}
+        onConfirm={confirmArchivePlan}
       />
     </div>
   );

@@ -504,6 +504,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
         setMyTicket(resp.ticket);
         if (typeof window !== "undefined") {
           localStorage.setItem(`ticket_${slug}`, resp.ticket.id);
+          window.scrollTo({ top: 0, behavior: "smooth" });
         }
         showToast(`Joined queue! You are Ticket #${resp.ticket.ticketNumber}`, "success");
         playChime();

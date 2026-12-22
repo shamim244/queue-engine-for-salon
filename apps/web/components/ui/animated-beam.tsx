@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useId, useState } from "react";
-import { cn } from "@/lib/utils";
+import { motion } from "motion/react";
 
 export interface AnimatedBeamProps {
   className?: string;
@@ -10,13 +10,13 @@ export interface AnimatedBeamProps {
   toRef: React.RefObject<HTMLElement | null>;
   curvature?: number;
   reverse?: boolean;
+  duration?: number;
+  delay?: number;
   pathColor?: string;
   pathWidth?: number;
   pathOpacity?: number;
   gradientStartColor?: string;
   gradientStopColor?: string;
-  delay?: number;
-  duration?: number;
   startXOffset?: number;
   startYOffset?: number;
   endXOffset?: number;
@@ -24,19 +24,19 @@ export interface AnimatedBeamProps {
 }
 
 export const AnimatedBeam: React.FC<AnimatedBeamProps> = ({
-  className,
+  className = "",
   containerRef,
   fromRef,
   toRef,
   curvature = 0,
   reverse = false,
-  duration = Math.random() * 3 + 4,
+  duration = 3.6,
   delay = 0,
-  pathColor = "gray",
-  pathWidth = 2,
-  pathOpacity = 0.2,
-  gradientStartColor = "#10b981",
-  gradientStopColor = "#059669",
+  pathColor = "rgba(161, 161, 170, 0.28)",
+  pathWidth = 2.5,
+  pathOpacity = 0.3,
+  gradientStartColor = "#f59e0b",
+  gradientStopColor = "#10b981",
   startXOffset = 0,
   startYOffset = 0,
   endXOffset = 0,
@@ -46,40 +46,57 @@ export const AnimatedBeam: React.FC<AnimatedBeamProps> = ({
   const [pathD, setPathD] = useState("");
   const [svgDimensions, setSvgDimensions] = useState({ width: 0, height: 0 });
 
-  // Calculate coordinates relative to container
+  const gradientCoordinates = reverse
+    ? {
+        x1: ["90%", "-10%"],
+        x2: ["100%", "0%"],
+        y1: ["0%", "0%"],
+        y2: ["0%", "0%"],
+      }
+    : {
+        x1: ["10%", "110%"],
+        x2: ["0%", "100%"],
+        y1: ["0%", "0%"],
+        y2: ["0%", "0%"],
+      };
+
   useEffect(() => {
     const updatePath = () => {
-      if (!containerRef.current || !fromRef.current || !toRef.current) return;
+      if (containerRef.current && fromRef.current && toRef.current) {
+        const containerRect = containerRef.current.getBoundingClientRect();
+        const rectA = fromRef.current.getBoundingClientRect();
+        const rectB = toRef.current.getBoundingClientRect();
 
-      const containerRect = containerRef.current.getBoundingClientRect();
-      const rectA = fromRef.current.getBoundingClientRect();
-      const rectB = toRef.current.getBoundingClientRect();
+        const svgWidth = containerRect.width;
+        const svgHeight = containerRect.height;
+        if (svgWidth === 0 || svgHeight === 0) return;
 
-      const svgWidth = containerRect.width;
-      const svgHeight = containerRect.height;
-      setSvgDimensions({ width: svgWidth, height: svgHeight });
+        setSvgDimensions({ width: svgWidth, height: svgHeight });
 
-      const startX =
-        rectA.left - containerRect.left + rectA.width / 2 + startXOffset;
-      const startY =
-        rectA.top - containerRect.top + rectA.height / 2 + startYOffset;
-      const endX =
-        rectB.left - containerRect.left + rectB.width / 2 + endXOffset;
-      const endY =
-        rectB.top - containerRect.top + rectB.height / 2 + endYOffset;
+        const startX = rectA.left - containerRect.left + rectA.width / 2 + startXOffset;
+        const startY = rectA.top - containerRect.top + rectA.height / 2 + startYOffset;
+        const endX = rectB.left - containerRect.left + rectB.width / 2 + endXOffset;
+        const endY = rectB.top - containerRect.top + rectB.height / 2 + endYOffset;
 
-      const controlY = startY - curvature;
-      const d = `M ${startX},${startY} Q ${(startX + endX) / 2},${controlY} ${endX},${endY}`;
-      setPathD(d);
+        const controlY = startY - curvature;
+        const d = `M ${startX},${startY} Q ${(startX + endX) / 2},${controlY} ${endX},${endY}`;
+        setPathD(d);
+      }
     };
 
-    updatePath();
+    const resizeObserver = new ResizeObserver(() => {
+      updatePath();
+    });
 
-    const resizeObserver = new ResizeObserver(() => updatePath());
-    if (containerRef.current) resizeObserver.observe(containerRef.current);
+    if (containerRef.current) {
+      resizeObserver.observe(containerRef.current);
+    }
 
-    window.addEventListener("resize", updatePath);
+    const frameId = requestAnimationFrame(updatePath);
+    window.addEventListener("resize", updatePath, { passive: true });
+
     return () => {
+      cancelAnimationFrame(frameId);
       resizeObserver.disconnect();
       window.removeEventListener("resize", updatePath);
     };
@@ -94,16 +111,17 @@ export const AnimatedBeam: React.FC<AnimatedBeamProps> = ({
     endYOffset,
   ]);
 
+  if (!pathD || svgDimensions.width === 0 || svgDimensions.height === 0) {
+    return null;
+  }
+
   return (
     <svg
       fill="none"
       width={svgDimensions.width}
       height={svgDimensions.height}
       xmlns="http://www.w3.org/2000/svg"
-      className={cn(
-        "pointer-events-none absolute left-0 top-0 transform-gpu stroke-2",
-        className
-      )}
+      className={`pointer-events-none absolute left-0 top-0 transform-gpu stroke-2 ${className}`}
       viewBox={`0 0 ${svgDimensions.width} ${svgDimensions.height}`}
     >
       <path
@@ -115,41 +133,30 @@ export const AnimatedBeam: React.FC<AnimatedBeamProps> = ({
       />
       <path
         d={pathD}
-        strokeWidth={pathWidth}
+        strokeWidth={pathWidth + 0.5}
         stroke={`url(#${id})`}
         strokeOpacity="1"
         strokeLinecap="round"
       />
       <defs>
-        <linearGradient
+        <motion.linearGradient
           id={id}
           gradientUnits="userSpaceOnUse"
-          x1="0%"
-          x2="0%"
-          y1="0%"
-          y2="0%"
+          initial={{ x1: "0%", x2: "0%", y1: "0%", y2: "0%" }}
+          animate={gradientCoordinates}
+          transition={{
+            delay,
+            duration,
+            ease: [0.16, 1, 0.3, 1],
+            repeat: Infinity,
+            repeatDelay: 0.15,
+          }}
         >
           <stop stopColor={gradientStartColor} stopOpacity="0" />
           <stop stopColor={gradientStartColor} />
           <stop offset="32.5%" stopColor={gradientStopColor} />
           <stop offset="100%" stopColor={gradientStopColor} stopOpacity="0" />
-          <animate
-            attributeName="x1"
-            from={reverse ? "100%" : "0%"}
-            to={reverse ? "0%" : "100%"}
-            dur={`${duration}s`}
-            begin={`${delay}s`}
-            repeatCount="indefinite"
-          />
-          <animate
-            attributeName="x2"
-            from={reverse ? "110%" : "10%"}
-            to={reverse ? "10%" : "110%"}
-            dur={`${duration}s`}
-            begin={`${delay}s`}
-            repeatCount="indefinite"
-          />
-        </linearGradient>
+        </motion.linearGradient>
       </defs>
     </svg>
   );

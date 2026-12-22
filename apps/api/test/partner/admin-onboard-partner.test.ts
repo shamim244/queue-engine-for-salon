@@ -1,17 +1,23 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { partnerRepo } from '../../src/db/repositories/partner.repo';
 import { adminPartnerRoutes, partnerRoutes } from '../../src/routes/partner.routes';
+import { authService } from '../../src/auth/auth-service';
 
 describe('Suite 10: Admin Direct Partner Onboarding vs User Application', () => {
+  let adminHeaders: Record<string, string> = {};
+
   beforeEach(async () => {
     await partnerRepo.resetForTesting();
+    await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
   });
 
   it('T10.1: should allow Super Admin to onboard partner directly with immediate ACTIVE status', async () => {
     const res = await adminPartnerRoutes.handle(
       new Request('http://localhost/api/v1/admin/partners/onboard', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: 'Vikram Malhotra',
           phone: '9876543210',
@@ -93,7 +99,7 @@ describe('Suite 10: Admin Direct Partner Onboarding vs User Application', () => 
     const invalidPhoneRes = await adminPartnerRoutes.handle(
       new Request('http://localhost/api/v1/admin/partners/onboard', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: 'Short Phone',
           phone: '12345',
@@ -108,7 +114,7 @@ describe('Suite 10: Admin Direct Partner Onboarding vs User Application', () => 
     await adminPartnerRoutes.handle(
       new Request('http://localhost/api/v1/admin/partners/onboard', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: 'First Partner',
           phone: '9876500002',
@@ -122,7 +128,7 @@ describe('Suite 10: Admin Direct Partner Onboarding vs User Application', () => 
     const dupRes = await adminPartnerRoutes.handle(
       new Request('http://localhost/api/v1/admin/partners/onboard', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: 'Duplicate Partner',
           phone: '9876500002',

@@ -7,7 +7,7 @@ import type { SectionProps } from "./types";
 
 export const LandingFooter: React.FC<SectionProps> = ({ config }) => {
   return (
-    <footer className="border-t border-slate-800/80 bg-[#060907] py-14 text-slate-400 text-xs relative overflow-hidden">
+    <footer className="border-t border-slate-800/80 bg-[#060907]/85 backdrop-blur-md py-14 text-slate-400 text-xs relative overflow-hidden">
       {/* Top Trim */}
       <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500/40 via-emerald-500/40 to-teal-500/40" />
 

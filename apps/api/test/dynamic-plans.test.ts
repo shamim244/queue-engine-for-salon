@@ -7,6 +7,7 @@ import { organizationRepo } from '../src/db/repositories/organization.repo';
 import { salonRepo } from '../src/db/repositories/salon.repo';
 import { seedDemoData, memoryStore } from '../src/db/repositories/store';
 import { isMySqlConnected, getDb } from '../src/db/mysql';
+import { authService } from '../src/auth/auth-service';
 import type { CreatePlanPayload } from '../src/engine/types';
 
 async function cleanupTestPlans() {
@@ -296,9 +297,13 @@ describe('Dynamic Subscription Plans & Feature Quota Engine - Unit Tests', () =>
 
 describe('Dynamic Subscription Plans REST API (/api/plans)', () => {
   const app = new Elysia().use(planRoutes).use(salonRoutes);
+  let adminHeaders: Record<string, string> = {};
 
   beforeEach(async () => {
     seedDemoData();
+    await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
     planRepo.invalidatePlanCache();
     await cleanupTestPlans();
   });
@@ -339,7 +344,7 @@ describe('Dynamic Subscription Plans REST API (/api/plans)', () => {
     const res = await app.handle(
       new Request('http://localhost/api/plans', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
     );
@@ -374,7 +379,7 @@ describe('Dynamic Subscription Plans REST API (/api/plans)', () => {
     const patchRes = await app.handle(
       new Request(`http://localhost/api/plans/${plan.id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           price1m: 549,
           maxStylistsPerBranch: 2,
@@ -402,7 +407,7 @@ describe('Dynamic Subscription Plans REST API (/api/plans)', () => {
     const patchRes = await app.handle(
       new Request(`http://localhost/api/plans/${plan.id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           badge: null,
           description: null,
@@ -424,6 +429,7 @@ describe('Dynamic Subscription Plans REST API (/api/plans)', () => {
     const delRes = await app.handle(
       new Request(`http://localhost/api/plans/${plan.id}`, {
         method: 'DELETE',
+        headers: adminHeaders,
       })
     );
 

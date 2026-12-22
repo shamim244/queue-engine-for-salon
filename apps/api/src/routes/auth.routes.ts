@@ -7,6 +7,18 @@ import { websocketHub } from '../websocket/hub';
 import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { uniquenessService } from '../security/uniqueness.service';
+import { requireAuthRole } from '../security/route-auth';
+
+function hasTenantStaffAccess(
+  actor: { id: string; role: string; salonId?: string | null; organizationId?: string | null },
+  targetSalonId?: string | null,
+  targetOrgId?: string | null
+): boolean {
+  if (actor.role === 'SUPER_ADMIN') return true;
+  if (targetSalonId && actor.salonId && actor.salonId === targetSalonId) return true;
+  if (targetOrgId && actor.organizationId && actor.organizationId === targetOrgId) return true;
+  return false;
+}
 
 export const authRoutes = new Elysia({ prefix: '/api/auth' })
   // 0. Real-Time Username Availability & Collision Check
@@ -94,6 +106,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       user: {
         id: authContext.id,
         username: authContext.username,
+        fullName: authContext.fullName,
         role: authContext.role,
         organizationId: authContext.organizationId,
         salonId: authContext.salonId,
@@ -101,6 +114,9 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
         phone: authContext.phone,
         email: authContext.email,
         status: authContext.status,
+        hasPassword: Boolean(authContext.passwordHash),
+        lastLoginAt: authContext.lastLoginAt,
+        createdAt: authContext.createdAt,
       },
       organization: authContext.organization,
       salon: authContext.salon,
@@ -193,6 +209,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       user: {
         id: authContext.id,
         username: authContext.username,
+        fullName: authContext.fullName,
         role: authContext.role,
         organizationId: authContext.organizationId,
         salonId: authContext.salonId,
@@ -200,6 +217,9 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
         phone: authContext.phone,
         email: authContext.email,
         status: authContext.status,
+        hasPassword: Boolean(authContext.passwordHash),
+        lastLoginAt: authContext.lastLoginAt,
+        createdAt: authContext.createdAt,
       },
       organization: authContext.organization,
       salon: authContext.salon,
@@ -310,7 +330,15 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 8. Create Staff User Account with Unified Credentials & Station (Owner Panel)
-  .post('/staff/create', async ({ body, set }) => {
+  .post('/staff/create', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     try {
       const { salonId, staffId, fullName, username, password, email, phone, pin, avgDurationMinutes } = body as {
         salonId: string;
@@ -328,6 +356,11 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       if (!salon) {
         set.status = 404;
         return { success: false, message: 'Salon branch not found' };
+      }
+
+      if (!hasTenantStaffAccess(guard.user, salon.id, salon.organizationId)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant staff creation denied' };
       }
 
       let finalStaffId = staffId;
@@ -385,19 +418,43 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 9. List Staff Logins for a Salon
-  .get('/staff/:salonId', async ({ params }) => {
+  .get('/staff/:salonId', async ({ params, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'STAFF', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     const salon = await repository.getSalonBySlug(params.salonId) || (await repository.getAllSalons()).find(s => s.id === params.salonId);
     const targetSalonId = salon ? salon.id : params.salonId;
+    if (!hasTenantStaffAccess(guard.user, targetSalonId, salon?.organizationId)) {
+      set.status = 403;
+      return { success: false, message: 'Forbidden: Cross-tenant staff directory access denied' };
+    }
     const staffUsers = await authService.listStaffUsersBySalon(targetSalonId);
     return { staffUsers };
   })
 
   // 9a. Get Single Staff Member Account
-  .get('/staff/member/:userId', async ({ params, set }) => {
+  .get('/staff/member/:userId', async ({ params, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'STAFF', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     const user = await authService.getUserById(params.userId);
     if (!user) {
       set.status = 404;
       return { success: false, message: 'Staff user not found' };
+    }
+    if (guard.user.id !== user.id && !hasTenantStaffAccess(guard.user, user.salonId, user.organizationId)) {
+      set.status = 403;
+      return { success: false, message: 'Forbidden: Cross-tenant staff profile access denied' };
     }
     return {
       success: true,
@@ -418,8 +475,26 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 9b. Update Staff Member Account (Owner Panel)
-  .patch('/staff/:userId', async ({ params, body, set }) => {
+  .patch('/staff/:userId', async ({ params, body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     try {
+      const targetUser = await authService.getUserById(params.userId);
+      if (!targetUser) {
+        set.status = 404;
+        return { success: false, message: 'Staff user not found' };
+      }
+      if (!hasTenantStaffAccess(guard.user, targetUser.salonId, targetUser.organizationId)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant staff modification denied' };
+      }
+
       const { fullName, email, phone, pin, avgDurationMinutes, status } = body as {
         fullName?: string;
         email?: string;
@@ -468,8 +543,26 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 9c. Reset Staff Password (Owner Panel)
-  .post('/staff/:userId/reset-password', async ({ params, body, set }) => {
+  .post('/staff/:userId/reset-password', async ({ params, body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     try {
+      const targetUser = await authService.getUserById(params.userId);
+      if (!targetUser) {
+        set.status = 404;
+        return { success: false, message: 'Staff user not found' };
+      }
+      if (!hasTenantStaffAccess(guard.user, targetUser.salonId, targetUser.organizationId)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant password reset denied' };
+      }
+
       const { newPassword } = body as { newPassword: string };
       if (!newPassword || newPassword.length < 6) {
         set.status = 400;
@@ -489,12 +582,24 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 9d. Delete Staff Member Account (Owner Panel)
-  .delete('/staff/:userId', async ({ params, set }) => {
+  .delete('/staff/:userId', async ({ params, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     try {
       const user = await authService.getUserById(params.userId);
       if (!user) {
         set.status = 404;
         return { success: false, message: 'Staff user not found' };
+      }
+      if (!hasTenantStaffAccess(guard.user, user.salonId, user.organizationId)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant staff deletion denied' };
       }
       await authService.revokeAllUserSessions(params.userId);
       await authService.deleteUser(params.userId);
@@ -570,7 +675,15 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 10c. Staff Service Duration Overrides (Save Stylist Overrides)
-  .post('/staff/service-durations', async ({ body, set }) => {
+  .post('/staff/service-durations', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['OWNER', 'MANAGER', 'STAFF', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     try {
       const { salonId, stylistId, overrides } = body as {
         salonId: string;
@@ -581,6 +694,10 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       if (!salonId || !stylistId) {
         set.status = 400;
         return { success: false, message: 'salonId and stylistId are required' };
+      }
+      if (!hasTenantStaffAccess(guard.user, salonId, null)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant service calibration denied' };
       }
 
       await repository.saveStylistServiceDurations(salonId, stylistId, overrides);

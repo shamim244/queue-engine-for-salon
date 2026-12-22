@@ -35,6 +35,7 @@ import {
   Award,
   Bell,
   ArrowUpRight,
+  User,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -65,7 +66,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   const isSystemRoute =
     pathname?.startsWith("/admin/settings") ||
-    pathname?.startsWith("/admin/security");
+    pathname?.startsWith("/admin/security") ||
+    pathname?.startsWith("/admin/profile");
 
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     core: true,
@@ -164,6 +166,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     if (pathname?.startsWith("/admin/communications")) return "Communications Hub (WhatsApp & SMS)";
     if (pathname?.startsWith("/admin/settings")) return "Platform Configuration & Engine Settings";
     if (pathname?.startsWith("/admin/security")) return "Security, Access Control & Audit Log";
+    if (pathname?.startsWith("/admin/profile")) return "Admin Profile & Credentials";
     return "SaaS Administration HQ";
   };
 
@@ -593,6 +596,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             {expandedSections.system && (
               <div className="pl-6 space-y-0.5 border-l border-slate-800 ml-4 py-0.5 animate-in fade-in duration-150">
                 {[
+                  { label: "My Profile & Credentials", href: "/admin/profile", icon: User },
                   { label: "General Settings", href: "/admin/settings", icon: Settings },
                   { label: "Compression & Cache", href: "/admin/settings/compression", icon: Zap },
                   { label: "Appearance & Themes", href: "/admin/settings/appearance", icon: Palette },
@@ -629,23 +633,31 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       {/* Footer Auth Control */}
       <div className="pt-4 border-t border-slate-800/80 space-y-3">
         {user ? (
-          <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between">
-            <div className="truncate mr-2">
+          <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2">
+            <Link
+              href="/admin/profile"
+              onClick={() => setIsMobileMenuOpen(false)}
+              title="Edit Admin Profile & Credentials"
+              className="min-w-0 flex-1 rounded-lg px-1.5 py-1 -mx-1 hover:bg-slate-800/80 transition-colors"
+            >
               <p className="text-xs font-semibold text-white truncate">
-                {user.username || "Super Administrator"}
+                {user.fullName || user.username || "Super Administrator"}
               </p>
-              <div className="flex items-center gap-1.5 mt-0.5">
+              <p className="text-[10px] text-slate-400 truncate">
+                {user.email || `@${user.username}`}
+              </p>
+              <div className="flex items-center gap-1.5 mt-1">
                 <Badge variant="purple" className="text-[9px] px-1.5 py-0 font-mono tracking-wider">
                   {user.role}
                 </Badge>
               </div>
-            </div>
+            </Link>
             <Button
               variant="ghost"
               size="icon"
               onClick={handleLogout}
               title="Logout"
-              className="shrink-0 h-7 w-7 hover:bg-rose-500/10 text-slate-400 hover:text-rose-400"
+              className="shrink-0 h-9 w-9 hover:bg-rose-500/10 text-slate-400 hover:text-rose-400"
             >
               <LogOut className="h-3.5 w-3.5" />
             </Button>
@@ -765,11 +777,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               </button>
             </Link>
 
-            {/* Super Admin Pill */}
-            <div className="px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-purple-900/60 to-indigo-900/60 border border-purple-500/40 text-purple-200 flex items-center gap-1.5 shadow-sm">
+            {/* Super Admin Profile Pill */}
+            <Link
+              href="/admin/profile"
+              title="My Profile & Credentials"
+              className="px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-purple-900/60 to-indigo-900/60 border border-purple-500/40 text-purple-200 hover:border-purple-400/70 transition-colors flex items-center gap-1.5 shadow-sm"
+            >
               <Crown className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />
               <span>Super Admin</span>
-            </div>
+            </Link>
           </div>
         </header>
 

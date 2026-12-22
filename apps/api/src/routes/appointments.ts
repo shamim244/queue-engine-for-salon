@@ -6,6 +6,7 @@ import { websocketHub } from '../websocket/hub';
 import { notificationService } from '../notifications/whatsapp';
 import { runDailySettlement } from '../worker/payout-worker';
 import { validateAppointmentTransition } from '../engine/state-machine';
+import { requireAuthRole } from '../security/route-auth';
 import type { Appointment, AppointmentStatus, PayoutStatus } from '../engine/types';
 
 function addMinutesToTime(timeStr: string, minutes: number): string {
@@ -905,8 +906,16 @@ export const appointmentRoutes = new Elysia()
     };
   })
 
-  // 11. Platform Admin Escrow & Payout Command Center
-  .get('/api/v1/admin/payouts', async ({ query }) => {
+  // 11. Platform Admin Escrow & Payout Command Center (SUPER_ADMIN Only)
+  .get('/api/v1/admin/payouts', async ({ query, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     const status = query.status as PayoutStatus | undefined;
     const records = await repository.getPayoutRecords({ status });
 
@@ -934,8 +943,16 @@ export const appointmentRoutes = new Elysia()
     };
   })
 
-  // 12. Trigger Midnight Settlement Batch (Manual / Cron)
-  .post('/api/v1/admin/payouts/settle-daily', async ({ body }) => {
+  // 12. Trigger Midnight Settlement Batch (SUPER_ADMIN Only)
+  .post('/api/v1/admin/payouts/settle-daily', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     const { date, salonId } = (body as any) || {};
     const results = await runDailySettlement({ date, salonId });
     return {
@@ -945,8 +962,16 @@ export const appointmentRoutes = new Elysia()
     };
   })
 
-  // 13. Admin 1-Tap Payout Disbursal Release
-  .post('/api/v1/admin/payouts/:id/release', async ({ params, set }) => {
+  // 13. Admin 1-Tap Payout Disbursal Release (SUPER_ADMIN Only)
+  .post('/api/v1/admin/payouts/:id/release', async ({ params, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     const updated = await repository.updatePayoutStatus(
       params.id,
       'SETTLED',

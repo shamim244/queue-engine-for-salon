@@ -2,6 +2,7 @@
 
 import React, { useRef } from "react";
 import Link from "next/link";
+import { motion } from "motion/react";
 import {
   QrCode,
   Zap,
@@ -95,7 +96,7 @@ export const SalonWorkflowCircuit: React.FC<SectionProps> = ({ config }) => {
   ];
 
   return (
-    <section id="circuit" className="py-24 bg-[#0a0f0d] relative overflow-hidden">
+    <section id="circuit" className="py-24 bg-[#0a0f0d]/70 backdrop-blur-[1px] relative overflow-hidden">
       {/* Illustrated Salon Vector Wallpaper Pattern */}
       <SalonBackgroundPattern opacity={0.14} className="absolute inset-0 z-0 pointer-events-none" />
 
@@ -133,6 +134,8 @@ export const SalonWorkflowCircuit: React.FC<SectionProps> = ({ config }) => {
             <img
               src="/landing/salon_operational_pipeline_isometric.jpg"
               alt="3D Isometric Salon Floorplan: Door QR, Bun Engine, Barber Chair Station, WhatsApp Summon, and 4K TV"
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover group-hover:scale-102 transition-transform duration-700"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/25 to-transparent pointer-events-none" />
@@ -197,13 +200,18 @@ export const SalonWorkflowCircuit: React.FC<SectionProps> = ({ config }) => {
 
           {/* Node Grid */}
           <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 relative z-10">
-            {nodes.map((node) => {
+            {nodes.map((node, index) => {
               const Icon = node.icon;
               return (
-                <div
+                <motion.div
                   key={node.number}
                   ref={node.ref}
-                  className="rounded-2xl bg-gradient-to-b from-slate-950 to-[#0c120f] border-2 border-slate-800/90 p-4 sm:p-5 flex flex-col justify-between space-y-4 hover:border-amber-500/50 transition-all duration-300 shadow-xl group hover:scale-[1.02]"
+                  initial={{ opacity: 0, y: 16 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 0.2 }}
+                  whileHover={{ y: -6, scale: 1.02 }}
+                  transition={{ type: "spring", stiffness: 260, damping: 22, delay: index * 0.06 }}
+                  className="rounded-2xl bg-gradient-to-b from-slate-950 to-[#0c120f] border-2 border-slate-800/90 p-4 sm:p-5 flex flex-col justify-between space-y-4 hover:border-amber-500/50 transition-colors duration-300 shadow-xl group cursor-default"
                 >
                   <div>
                     <div className="flex items-center justify-between mb-3">
@@ -247,7 +255,7 @@ export const SalonWorkflowCircuit: React.FC<SectionProps> = ({ config }) => {
                     </span>
                     <span className="text-slate-400">{node.tag}</span>
                   </div>
-                </div>
+                </motion.div>
               );
             })}
           </div>

@@ -22,6 +22,10 @@ import { SalonCrowdHero } from "./salon-crowd-hero";
 import { SalonGlassFolders } from "./salon-glass-folders";
 import { SalonProductRail } from "./salon-product-rail";
 
+import { SalonAppSnapsShowcase } from "./salon-app-snaps";
+import { SalonFeaturesSection } from "./salon-features-section";
+import { SalonTestimonialsSection } from "./salon-testimonials-section";
+
 export type {
   LandingPageConfig,
   SectionId,
@@ -38,9 +42,12 @@ export const SECTION_REGISTRY: Record<SectionId, React.ComponentType<SectionProp
   hardware_rail: SalonProductRail,
   services_marquee: SalonServicesMarquee,
   simulator: QueueSimulator,
+  app_snaps: SalonAppSnapsShowcase,
+  features: SalonFeaturesSection,
   tv_mirror: TvMirrorPreview,
   upi_showcase: UpiShowcase,
   roi_calculator: RoiCalculator,
+  testimonials: SalonTestimonialsSection,
   pricing: PricingSection,
   partner_banner: PartnerBanner,
   faq: FaqAccordion,
@@ -60,9 +67,12 @@ export const TEMPLATE_DEFINITIONS: Record<TemplateId, TemplateDefinition> = {
       "hardware_rail",
       "services_marquee",
       "simulator",
+      "app_snaps",
+      "features",
       "tv_mirror",
       "upi_showcase",
       "roi_calculator",
+      "testimonials",
       "pricing",
       "partner_banner",
       "faq",

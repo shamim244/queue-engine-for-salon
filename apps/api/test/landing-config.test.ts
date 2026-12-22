@@ -2,9 +2,15 @@ import { describe, it, expect, beforeEach } from 'bun:test';
 import { app } from '../index';
 import { repository, defaultPlatformSettings } from '../src/db/repository';
 import { cacheService } from '../src/cache/cache.service';
+import { authService } from '../src/auth/auth-service';
 
 describe('Public & Admin Landing Page Configuration API', () => {
+  let adminHeaders: Record<string, string> = {};
+
   beforeEach(async () => {
+    await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
     await cacheService.del('landing_page_config');
     repository.updatePlatformSettings({
       landingPageConfig: {
@@ -67,6 +73,7 @@ describe('Public & Admin Landing Page Configuration API', () => {
       new Request('http://localhost/api/admin/settings', {
         method: 'POST',
         headers: {
+          ...adminHeaders,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

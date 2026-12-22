@@ -275,12 +275,12 @@ export default function TvClient({ slug }: { slug: string }) {
               <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight uppercase">
                 {salon?.name || "Salon Waiting Lounge"}
               </h1>
-              <Badge variant="success" className="text-[11px] font-bold px-2.5 py-0.5 uppercase tracking-wider">
+              <Badge variant="success" className="text-[11px] font-bold px-2.5 py-0.5 uppercase tracking-wider whitespace-nowrap shrink-0">
                 Live TV
               </Badge>
             </div>
             <div className="flex items-center gap-3 mt-1">
-              <span className="text-xs uppercase tracking-wider font-semibold text-slate-400">
+              <span className="text-xs uppercase tracking-wider font-semibold text-slate-400 whitespace-nowrap">
                 AIRPORT DEPARTURE QUEUE BOARD
               </span>
               <ConnectionPill isConnected={isConnected} status={status} reconnectAttempts={reconnectAttempts} />
@@ -289,7 +289,7 @@ export default function TvClient({ slug }: { slug: string }) {
         </div>
 
         {/* Action Controls & Digital Clock */}
-        <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-3 sm:gap-5 shrink-0">
           {/* Audio Chime Mute/Unmute Toggle */}
           <button
             type="button"
@@ -607,7 +607,7 @@ export default function TvClient({ slug }: { slug: string }) {
         )}
 
         <div className="text-slate-500 text-[11px] hidden lg:block">
-          Engine Que System • Zero Waiting Hassle
+          SalonView Operating Engine • Zero Waiting Hassle
         </div>
       </footer>
     </div>

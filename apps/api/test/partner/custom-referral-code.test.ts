@@ -98,7 +98,7 @@ describe('Suite 9: Custom Referral Code Engine & Uniqueness Validation', () => {
   });
 
   it('T9.7: check-code-availability API endpoint must reject taken code for new applicants even if caller header is present', async () => {
-    const { partnerRoutes } = await import('../../src/routes/partner.routes');
+    const { partnerRoutes, issuePartnerSessionToken } = await import('../../src/routes/partner.routes');
     const { Elysia } = await import('elysia');
     const app = new Elysia().use(partnerRoutes);
 
@@ -109,7 +109,7 @@ describe('Suite 9: Custom Referral Code Engine & Uniqueness Validation', () => {
     const res = await app.handle(
       new Request('http://localhost/api/v1/partners/check-code-availability?code=ZAKIR', {
         headers: {
-          'x-partner-id': partnerA.id,
+          Authorization: `Bearer ${issuePartnerSessionToken(partnerA.id)}`,
         },
       })
     );
@@ -121,7 +121,7 @@ describe('Suite 9: Custom Referral Code Engine & Uniqueness Validation', () => {
   });
 
   it('T9.8: check-code-availability API endpoint with excludeSelf=true should allow partner to verify own code', async () => {
-    const { partnerRoutes } = await import('../../src/routes/partner.routes');
+    const { partnerRoutes, issuePartnerSessionToken } = await import('../../src/routes/partner.routes');
     const { Elysia } = await import('elysia');
     const app = new Elysia().use(partnerRoutes);
 
@@ -132,7 +132,7 @@ describe('Suite 9: Custom Referral Code Engine & Uniqueness Validation', () => {
     const res = await app.handle(
       new Request('http://localhost/api/v1/partners/check-code-availability?code=ZAKIR&excludeSelf=true', {
         headers: {
-          'x-partner-id': partnerA.id,
+          Authorization: `Bearer ${issuePartnerSessionToken(partnerA.id)}`,
         },
       })
     );

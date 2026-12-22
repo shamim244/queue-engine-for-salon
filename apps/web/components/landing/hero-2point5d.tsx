@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { motion, AnimatePresence } from "motion/react";
 import {
   ArrowRight,
   Armchair,
@@ -12,15 +13,11 @@ import {
   CheckCircle2,
   Clock,
   QrCode,
-  Smartphone,
   Scissors,
-  Flame,
-  Check,
   Zap,
   Volume2,
   RotateCcw,
   TrendingUp,
-  ShieldCheck,
   Layers,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -39,8 +36,124 @@ import type { SectionProps } from "./types";
 
 export type HotspotId = "tablet" | "chair" | "ticket" | "whatsapp" | "tools";
 
+interface HotspotSpec {
+  id: HotspotId;
+  number: string;
+  label: string;
+  psychologyHook: string;
+  headline: string;
+  summary: string;
+  metricBadge: string;
+  color: "amber" | "emerald" | "cyan" | "fuchsia" | "zinc";
+  // Coordinates aligned to exact features inside hero_salon_station_2_5d.jpg (16:9)
+  coords: { top: string; left: string };
+}
+
+const HOTSPOTS: HotspotSpec[] = [
+  {
+    id: "tablet",
+    number: "1",
+    label: "Chair Mirror Touchpad",
+    psychologyHook: "No shouting across the shop",
+    headline: "1-Tap Chair Mirror Sync",
+    summary:
+      "Mounted right by the stylist mirror: tracks live elapsed cut time, bill total (₹140+), and summons the next walk-in with one touch.",
+    metricBadge: "<15ms Call-Next",
+    color: "amber",
+    coords: { top: "29%", left: "47%" },
+  },
+  {
+    id: "tools",
+    number: "2",
+    label: "Door QR Acrylic Stand",
+    psychologyHook: "Eliminates lobby bench crowding",
+    headline: "Zero Wash-Hand Friction Scan",
+    summary:
+      "Customers scan the entrance acrylic stand before hanging up their helmet — picking Barber + Cut while your hands stay cleanly with your active client.",
+    metricBadge: "0 App Downloads",
+    color: "zinc",
+    coords: { top: "51%", left: "35%" },
+  },
+  {
+    id: "chair",
+    number: "3",
+    label: "Active Chair #1 State",
+    psychologyHook: "Turn chaotic Sundays into predictability",
+    headline: "Real-Time Chair Utilization",
+    summary:
+      "Detects mid-cut vs wash-off phases client-side on the station screen, boosting Sunday chair turnover without extra reception staff.",
+    metricBadge: "+35% Throughput",
+    color: "emerald",
+    coords: { top: "58%", left: "52%" },
+  },
+  {
+    id: "ticket",
+    number: "4",
+    label: "Paper Token Stub",
+    psychologyHook: "Walkers stay free, revenue stays yours",
+    headline: "Dual Pocket Ticket + PIN Security",
+    summary:
+      "Issues a sleek mobile web token (#104 • PIN: 1234) or thermal counter slip so guests confidently sip chai 50m away instead of bouncing to competitors.",
+    metricBadge: "Zero Walkouts",
+    color: "fuchsia",
+    coords: { top: "54%", left: "69%" },
+  },
+  {
+    id: "whatsapp",
+    number: "5",
+    label: "WhatsApp Summon Pill",
+    psychologyHook: "Saves 18 minutes of waiting room friction",
+    headline: "Automated 4-Minute Chair Alert",
+    summary:
+      "Automatically chimes + pings the guest's phone when they are 1 spot away so your emerald barber chair never sits empty for 30 seconds.",
+    metricBadge: "Instant Return",
+    color: "cyan",
+    coords: { top: "33%", left: "26%" },
+  },
+];
+
+const HOTSPOT_COLOR_CLASSES: Record<
+  HotspotSpec["color"],
+  { ring: string; dot: string; activeBg: string; border: string; text: string }
+> = {
+  amber: {
+    ring: "bg-amber-400/40",
+    dot: "bg-amber-400 text-zinc-950 border-amber-200",
+    activeBg: "bg-amber-500/20",
+    border: "border-amber-400/50",
+    text: "text-amber-300",
+  },
+  emerald: {
+    ring: "bg-emerald-400/40",
+    dot: "bg-emerald-400 text-zinc-950 border-emerald-200",
+    activeBg: "bg-emerald-500/20",
+    border: "border-emerald-400/50",
+    text: "text-emerald-300",
+  },
+  cyan: {
+    ring: "bg-cyan-400/40",
+    dot: "bg-cyan-400 text-zinc-950 border-cyan-200",
+    activeBg: "bg-cyan-500/20",
+    border: "border-cyan-400/50",
+    text: "text-cyan-300",
+  },
+  fuchsia: {
+    ring: "bg-fuchsia-400/40",
+    dot: "bg-fuchsia-400 text-zinc-950 border-fuchsia-200",
+    activeBg: "bg-fuchsia-500/20",
+    border: "border-fuchsia-400/50",
+    text: "text-fuchsia-300",
+  },
+  zinc: {
+    ring: "bg-zinc-200/40",
+    dot: "bg-zinc-100 text-zinc-950 border-white",
+    activeBg: "bg-zinc-700/60",
+    border: "border-zinc-400/60",
+    text: "text-zinc-200",
+  },
+};
+
 export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
-  // Client-side ticking countdown for the ticket preview (Zero server waste)
   const [countdownSeconds, setCountdownSeconds] = useState(745); // 12m 25s
   const [activeStationTab, setActiveStationTab] = useState<"photo" | "blueprint">("photo");
   const [activeHotspot, setActiveHotspot] = useState<HotspotId>("tablet");
@@ -64,7 +177,7 @@ export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
     return `${m}m ${s < 10 ? "0" : ""}${s}s`;
   };
 
-  // Client-side Web Audio API dual-tone chime (Zero server streaming waste)
+  // Client-side Web Audio API dual-tone salon chime (Zero server audio payload)
   const playStationChime = () => {
     if (typeof window === "undefined") return;
     try {
@@ -74,7 +187,6 @@ export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
 
-      // Note 1: 587.33 Hz (D5)
       const osc1 = ctx.createOscillator();
       const gain1 = ctx.createGain();
       osc1.type = "sine";
@@ -86,7 +198,6 @@ export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
       osc1.start(ctx.currentTime);
       osc1.stop(ctx.currentTime + 0.35);
 
-      // Note 2: 880 Hz (A5)
       const osc2 = ctx.createOscillator();
       const gain2 = ctx.createGain();
       osc2.type = "sine";
@@ -98,707 +209,554 @@ export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
       osc2.start(ctx.currentTime + 0.16);
       osc2.stop(ctx.currentTime + 0.65);
     } catch {
-      // AudioContext policy
+      // Audio playback skipped cleanly on SSR or blocked autoplay context
     }
   };
 
-  // Interactive 1-tap call next simulation directly on station
   const handleSimulateCallNext = () => {
     playStationChime();
-    setSimulatedCalled(true);
-    setCurrentTicket(104);
-    setCurrentGuest("Amit Sharma");
-    setLiveBill(250); // Haircut + Beard Combo
-
-    setTimeout(() => {
+    if (!simulatedCalled) {
+      setSimulatedCalled(true);
+      setCurrentTicket(104);
+      setCurrentGuest("Amit Sharma");
+      setNextTicket(105);
+      setNextGuest("Rohan Patil");
+      setLiveBill(250);
+      setActiveHotspot("whatsapp");
+    } else {
       setSimulatedCalled(false);
-    }, 4500);
-  };
-
-  const handleResetSimulation = () => {
-    setCurrentTicket(103);
-    setCurrentGuest("Vikram");
-    setNextTicket(104);
-    setNextGuest("Amit Sharma");
-    setLiveBill(140);
-    setSimulatedCalled(false);
-  };
-
-  // Salon Owner Psychology Hotspots Map
-  const hotspotsData: Record<
-    HotspotId,
-    {
-      title: string;
-      badge: string;
-      headline: string;
-      psychology: string;
-      roiHighlight: string;
-      position: { top: string; left: string };
+      setCurrentTicket(103);
+      setCurrentGuest("Vikram");
+      setNextTicket(104);
+      setNextGuest("Amit Sharma");
+      setLiveBill(140);
+      setActiveHotspot("tablet");
     }
-  > = {
-    tablet: {
-      title: "Stylist Mirror Touchpad",
-      badge: "Chair #1 Mirror Mount · PIN: 1234",
-      headline: "Zero Wash-Hand Friction · 1-Tap Customer Summon",
-      psychology:
-        "Barbers hate messy keyboards or washing wet shampooed hands to write in notebooks. Stylist Ramesh Kumar taps PIN: 1234 on the mirror tablet with 1 wet thumb: next customer summoned, service timer starts, and ₹140 bill auto-calculated.",
-      roiHighlight: "⚡ 0.4s Chair Turnover · Eliminates 10 mins wasted between clients",
-      position: { top: "33%", left: "27%" },
-    },
-    chair: {
-      title: "Hydraulic Styling Bay #1",
-      badge: "Emerald Vintage Hydraulic Station",
-      headline: "Stop Chair Idle Time · Maximize Revenue Per Minute",
-      psychology:
-        "Your hydraulic chair is your salon's primary revenue engine. An empty chair during rush hour costs you ₹400/hr in wasted rent, air conditioning, and idle barber salaries. Real-time auto-queuing keeps every chair continuously filled with zero gap.",
-      roiHighlight: "💰 +32% Chair Utilization · Adds ₹18,500+ monthly salon profit",
-      position: { top: "58%", left: "50%" },
-    },
-    ticket: {
-      title: "Paper Token Stub (#104)",
-      badge: "Physical Stub + Digital Live Pocket Ticket",
-      headline: "Customers Step Out For Chai · Zero Lost Walk-Outs",
-      psychology:
-        "When Saturday rush fills your chairs, walk-in clients peek inside, see a 45-minute wait, and leave for your competitor. With Ticket #104, Amit steps out for cutting chai or errands while tracking his live countdown on his phone.",
-      roiHighlight: "🎯 98.4% Walk-In Retention · Recovers 8 to 14 lost clients every weekend",
-      position: { top: "68%", left: "70%" },
-    },
-    whatsapp: {
-      title: "WhatsApp Summon Pill",
-      badge: "Automated Meta Cloud Dispatch",
-      headline: "Zero Awkward Yelling · Polite 3-Minute Arrival Window",
-      psychology:
-        "No loud barber shouting 'Next! Who was next?' or customers arguing at the desk. Amit receives an automated WhatsApp alert: 'Namaste Amit! Your chair is ready with Ramesh Kumar. Please step in within 3 minutes! ✂️'.",
-      roiHighlight: "📱 99.8% Open Rate · 100% Dignified, Luxury Salon Experience",
-      position: { top: "22%", left: "73%" },
-    },
-    tools: {
-      title: "Sanitized Shelf & Barber Shears",
-      badge: "Zero Reception Hardware Clutter",
-      headline: "No Bulky Computers · 100% Clean Styling Granite",
-      psychology:
-        "Zero bulky desktop towers, zero receipt printers, zero tangled cables at your styling mirror. The entire Queue Engine runs on your barbers' wall mirror screens and customer phones.",
-      roiHighlight: "💈 100% Uncluttered Salon Aesthetic · Low Hardware Investment",
-      position: { top: "74%", left: "20%" },
-    },
   };
 
-  const activeData = hotspotsData[activeHotspot];
+  const activeSpec = HOTSPOTS.find((h) => h.id === activeHotspot) ?? HOTSPOTS[0];
 
   return (
-    <section className="relative overflow-hidden bg-[#080c0a] pt-6 pb-20">
-      {/* 1. Global Illustrated Salon Vector Wallpaper Pattern (Never Just a Solid Color) */}
-      <SalonBackgroundPattern opacity={0.16} className="absolute inset-0 z-0 pointer-events-none" />
+    <section
+      id="hero"
+      className="relative overflow-hidden bg-zinc-950/75 pt-8 pb-12 sm:pt-10 sm:pb-16 text-zinc-50 border-b border-zinc-800/70"
+    >
+      {/* Bespoke Salon Artisan Illustrated Background Wallpaper */}
+      <SalonBackgroundPattern opacity={0.14} />
 
-      {/* 2. Warm Salon Studio Lighting Halos (Tungsten Amber & Emerald) */}
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[1100px] h-[550px] bg-gradient-to-b from-amber-600/15 via-emerald-600/10 to-transparent blur-[160px] pointer-events-none rounded-full z-0" />
-      <div className="absolute top-1/4 left-5 w-[450px] h-[450px] bg-amber-600/10 blur-[140px] pointer-events-none rounded-full z-0" />
-      <div className="absolute top-1/3 right-5 w-[450px] h-[450px] bg-emerald-700/10 blur-[140px] pointer-events-none rounded-full z-0" />
+      {/* Atmospheric Barber Shop Ambience Glows */}
+      <div className="pointer-events-none absolute -top-24 left-1/2 h-[420px] w-[760px] -translate-x-1/2 rounded-full bg-amber-500/12 blur-[120px]" />
+      <div className="pointer-events-none absolute bottom-0 right-1/4 h-[320px] w-[520px] rounded-full bg-emerald-500/10 blur-[120px]" />
 
-      {/* 3. Illustrated Salon Vector Watermarks in Background */}
-      <div className="hidden xl:block absolute left-4 top-1/3 -translate-y-1/2 z-0 opacity-20 pointer-events-none transition-transform hover:scale-105">
-        <BarberChairVector size={260} className="text-emerald-400" />
-      </div>
-      <div className="hidden xl:block absolute right-4 top-1/4 z-0 opacity-20 pointer-events-none">
-        <ScissorsShearsVector size={230} className="text-amber-400 transform -rotate-12" />
-      </div>
-      <div className="hidden 2xl:block absolute right-16 bottom-20 z-0 opacity-15 pointer-events-none">
-        <StraightRazorVector size={210} className="text-amber-500" />
+      {/* 1. Headline & High-Converting Above-the-Fold Header */}
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 text-center relative z-10">
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45 }}
+          className="inline-flex flex-wrap items-center justify-center gap-2 sm:gap-2.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3.5 py-1.5 text-[11px] sm:text-xs font-bold tracking-wide text-amber-300 uppercase mb-4 shadow-sm backdrop-blur-md"
+        >
+          <BarberPoleVector size={15} />
+          <span>{config.heroBadge || "Built for High-Volume Indian Salons • Zero App Required"}</span>
+          <ScissorsShearsVector size={15} className="text-amber-400" />
+        </motion.div>
+
+        <motion.h1
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.08 }}
+          className="mx-auto max-w-4xl text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-tight leading-[1.08] text-white"
+        >
+          {config.heroHeadline || "The Real-Time Engine for High-Volume Indian Salons"}
+        </motion.h1>
+
+        <motion.p
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.14 }}
+          className="mx-auto mt-4 max-w-2xl text-sm sm:text-lg text-zinc-300 leading-relaxed"
+        >
+          {config.heroSubheadline ||
+            "Stop losing weekend walk-ins at your shop door. Customers scan your entrance QR stand, monitor their live token from nearby chai shops, and walk straight into Chair #1 when summoned."}
+        </motion.p>
+
+        {/* Thumb-friendly Mobile-First Action Buttons (>= 48px touch height) */}
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.2 }}
+          className="mt-6 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 max-w-xl mx-auto"
+        >
+          <Link href="/register" className="w-full sm:w-auto">
+            <Button
+              size="lg"
+              className="w-full sm:w-auto h-12 sm:h-13 rounded-2xl bg-amber-500 px-6 text-zinc-950 font-black text-sm sm:text-base hover:bg-amber-400 shadow-lg shadow-amber-500/25 transition-all"
+            >
+              <Sparkles className="mr-2 h-4 w-4" />
+              {config.heroCtaText || "Launch Free Salon Queue"}
+              <ArrowRight className="ml-2 h-4 w-4" />
+            </Button>
+          </Link>
+          <Link href="/s/ramesh-barber" className="w-full sm:w-auto">
+            <Button
+              size="lg"
+              variant="outline"
+              className="w-full sm:w-auto h-12 sm:h-13 rounded-2xl border-zinc-700 bg-zinc-900/80 px-5 text-zinc-100 hover:bg-zinc-800 hover:text-white font-semibold text-sm sm:text-base"
+            >
+              <Tv className="mr-2 h-4 w-4 text-emerald-400" />
+              Try Live Demo Station
+              <ExternalLink className="ml-2 h-3.5 w-3.5 text-zinc-400" />
+            </Button>
+          </Link>
+        </motion.div>
+
+        {/* Mobile First-Fold Visual Preview Card (Visible immediately at 390x844 above scroll stage) */}
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.45, delay: 0.24 }}
+          className="mt-6 md:hidden rounded-2xl border border-amber-500/30 bg-zinc-900/85 p-3 text-left shadow-xl"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-xs font-extrabold uppercase tracking-wider text-zinc-100">
+                Chair #1 • #{currentTicket} {currentGuest}
+              </span>
+            </div>
+            <Badge className="bg-amber-500/20 text-amber-300 border-amber-500/30 font-mono font-bold">
+              ₹{liveBill}
+            </Badge>
+          </div>
+          <div className="relative h-40 w-full overflow-hidden rounded-xl border border-zinc-800">
+            <img
+              src="/landing/hero_salon_station_2_5d.jpg"
+              alt="Live Barber Station Mobile Preview"
+              decoding="async"
+              className="h-full w-full object-cover object-center"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-zinc-950/15 to-transparent" />
+            <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-zinc-200 truncate">
+                Next up: #{nextTicket} {nextGuest} • {formatCountdown(countdownSeconds)}
+              </span>
+              <a
+                href="#app-snaps"
+                className="shrink-0 rounded-lg bg-emerald-500 px-2.5 py-1 text-[10px] font-extrabold text-zinc-950"
+              >
+                View Live App
+              </a>
+            </div>
+          </div>
+        </motion.div>
       </div>
 
-      {/* Subtle Classic Barber Pole Spiral Accent on Left Side */}
-      <div className="hidden lg:block absolute left-8 top-1/2 -translate-y-1/2 z-10">
-        <BarberPoleVector size={64} className="text-amber-400 drop-shadow-xl animate-pulse" />
-      </div>
-
-      {/* 4. Aceternity ContainerScroll: 25° 3D Perspective Scroll Unfolding */}
-      <div className="relative z-10">
+      {/* 2. Stabilized Architectural Barber Station Showcase (Desktop + Mobile Interactive Diagram) */}
+      <div className="relative z-10 mt-6 md:mt-8">
         <ContainerScroll
           titleComponent={
-            <div className="text-center max-w-5xl mx-auto px-4">
-              {/* Salon Badge */}
-              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-slate-900/95 border border-amber-500/40 text-amber-300 text-xs font-semibold mb-6 shadow-xl shadow-amber-950/40 backdrop-blur-md">
-                <span className="flex h-2 w-2 rounded-full bg-amber-400 animate-ping" />
-                <span>💈 The Real-Time Engine for High-Volume Indian Salons</span>
-                <span className="text-slate-600">·</span>
-                <span className="text-slate-300">Ramesh Barber Tested</span>
-              </div>
-
-              {/* Main Headline */}
-              <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.12] max-w-4xl mx-auto">
-                {config.heroHeadline || "The Real-Time Engine for High-Volume Indian Salons"}
-              </h1>
-
-              {/* Subtitle */}
-              <p className="mt-5 text-sm sm:text-lg text-slate-300 max-w-2xl mx-auto leading-relaxed">
-                {config.heroSubheadline}
-              </p>
-
-              {/* Hero Action Buttons */}
-              <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5">
-                <Link href="/register" className="w-full sm:w-auto">
-                  <Button
-                    size="lg"
-                    className="w-full bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold shadow-xl shadow-emerald-600/30 gap-2 h-12 px-7 text-sm min-h-[48px]"
-                  >
-                    {config.heroCtaText}
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
-                </Link>
-
-                <Link href="/s/ramesh-barber/station" className="w-full sm:w-auto">
-                  <Button
-                    size="lg"
-                    variant="outline"
-                    className="w-full border-amber-500/40 bg-slate-900/90 hover:bg-slate-800 text-amber-200 font-semibold gap-2 h-12 px-6 text-sm min-h-[48px] shadow-lg shadow-black/40"
-                  >
-                    <Scissors className="h-4 w-4 text-amber-400" />
-                    Launch Barber Cutting Station
-                  </Button>
-                </Link>
-
-                <Link href="/s/aura-salon/tv" className="w-full sm:w-auto">
-                  <Button
-                    size="lg"
-                    variant="ghost"
-                    className="w-full text-slate-300 hover:text-white gap-2 h-12 px-5 text-sm min-h-[48px]"
-                  >
-                    <Tv className="h-4 w-4 text-teal-400" />
-                    <span>Preview Lounge TV Mirror &rarr;</span>
-                  </Button>
-                </Link>
-              </div>
-
-              {/* Real Salon Social Proof Highlights */}
-              <div className="mt-10 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-4xl mx-auto pt-6 border-t border-slate-800/80 text-left">
-                <div className="p-2 sm:p-3">
-                  <p className="text-2xl sm:text-3xl font-black text-white">500+</p>
-                  <p className="text-xs text-amber-300/80 mt-0.5 font-medium">Active Barber Chairs</p>
-                </div>
-                <div className="p-2 sm:p-3">
-                  <p className="text-2xl sm:text-3xl font-black text-emerald-400">&lt; 15 ms</p>
-                  <p className="text-xs text-slate-400 mt-0.5">Bun WebSocket Chair Sync</p>
-                </div>
-                <div className="p-2 sm:p-3">
-                  <p className="text-2xl sm:text-3xl font-black text-amber-400">0 App</p>
-                  <p className="text-xs text-slate-400 mt-0.5">Guest Scans Door QR</p>
-                </div>
-                <div className="p-2 sm:p-3">
-                  <p className="text-2xl sm:text-3xl font-black text-teal-400">+₹18,500</p>
-                  <p className="text-xs text-slate-400 mt-0.5">Avg. Monthly Cash Saved</p>
-                </div>
-              </div>
+            <div className="inline-flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/75 px-4 py-2 backdrop-blur-md">
+              <Badge
+                variant="outline"
+                className="border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-[11px] font-mono py-1"
+              >
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
+                Zero-Server-Waste Client Compute
+              </Badge>
+              <span className="text-xs font-medium text-zinc-500 hidden sm:inline">
+                •
+              </span>
+              <span className="text-xs font-semibold text-zinc-300">
+                Hover desktop pins or tap station controls below to simulate call-next
+              </span>
             </div>
           }
         >
-          {/* Unfolding Content: The Bespoke Barber Styling Mirror Centerpiece */}
-          <div className="relative rounded-[2.5rem] bg-gradient-to-b from-slate-900 via-slate-950 to-[#0a0f0d] border-4 border-slate-700/80 p-4 sm:p-7 shadow-2xl backdrop-blur-2xl text-left overflow-hidden">
-            {/* Authentic High-Resolution Salon Interior Scrim */}
-            <div
-              className="absolute inset-0 opacity-25 pointer-events-none bg-cover bg-center mix-blend-luminosity"
-              style={{
-                backgroundImage: "url('/landing/hero_salon_station_2_5d.jpg')",
-              }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0a0f0d] via-slate-950/90 to-slate-900/80 pointer-events-none" />
-
-            {/* Mirror Top Brass & Walnut Header Bar */}
-            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between pb-4 mb-4 border-b border-slate-800/80 gap-3">
-              <div className="flex items-center gap-3">
-                <div className="h-3 w-3 rounded-full bg-emerald-400 animate-ping" />
-                <span className="font-bold text-sm text-white flex items-center gap-2">
-                  <span>Ramesh Traditional Barber</span>
-                  <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-300 bg-amber-500/10">
-                    Chair #1 Cutting Bay
-                  </Badge>
-                </span>
+          {/* Mirror Touchpad Top Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-zinc-800 bg-zinc-900/95 px-3.5 py-3 sm:px-5">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+                <BarberChairVector size={22} />
               </div>
-              <div className="flex items-center gap-3 text-xs font-mono text-slate-300">
-                <span className="flex items-center gap-1.5 text-emerald-400">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Stylist: Ramesh Kumar (Senior Master)
-                </span>
-                <span>·</span>
-                <span className="bg-slate-900/90 px-2 py-0.5 rounded border border-slate-800 text-amber-300 font-semibold">
-                  PIN: 1234
-                </span>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs sm:text-sm font-black text-white">
+                    Ramesh Traditional Barber — Chair #1
+                  </span>
+                  <span className="rounded-full bg-emerald-500/20 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    LIVE SYNC
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400 font-mono">
+                  Active #{currentTicket} ({currentGuest}) • Bill ₹{liveBill} • Next #{nextTicket} ({nextGuest})
+                </p>
               </div>
             </div>
 
-            {/* 5. Bespoke 2.5D Realistic Salon Bay & Architectural Blueprint */}
-            <div className="relative z-10 mb-6 bg-slate-950/80 rounded-2xl border border-slate-800/90 overflow-hidden shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between px-3.5 py-2.5 border-b border-slate-800/70 bg-slate-900/80 text-xs gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[11px] text-amber-400 font-bold uppercase tracking-wider flex items-center gap-1.5">
-                    <Scissors className="h-3.5 w-3.5" />
-                    2.5D Architectural Salon Station Diagram
-                  </span>
-                  <span className="hidden sm:inline-block text-[10px] text-slate-400 font-mono">
-                    (Tap or Hover Any Equipment to Reveal Salon Psychology)
-                  </span>
-                </div>
-
-                {/* View Switcher: 2.5D Diorama Photo vs Vector Blueprint */}
-                <div className="flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-800 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setActiveStationTab("photo")}
-                    className={`px-2.5 py-1 rounded-md font-medium transition-all ${
-                      activeStationTab === "photo"
-                        ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    📸 2.5D Interactive Station
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveStationTab("blueprint")}
-                    className={`px-2.5 py-1 rounded-md font-medium transition-all ${
-                      activeStationTab === "blueprint"
-                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    📐 Vector Architecture
-                  </button>
-                </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-xl border border-zinc-700 bg-zinc-950 p-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveStationTab("photo")}
+                  className={`min-h-[34px] rounded-lg px-3 text-[11px] font-bold transition-all ${
+                    activeStationTab === "photo"
+                      ? "bg-amber-500 text-zinc-950 shadow-sm"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  Interactive Station Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStationTab("blueprint")}
+                  className={`min-h-[34px] rounded-lg px-3 text-[11px] font-bold transition-all ${
+                    activeStationTab === "blueprint"
+                      ? "bg-amber-500 text-zinc-950 shadow-sm"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  2.5D Isometric View
+                </button>
               </div>
+            </div>
+          </div>
 
-              {/* Station Visual Showcase */}
-              {activeStationTab === "photo" ? (
-                <div className="relative">
-                  {/* The 2.5D Cutaway Diorama with Anchored Spatial Hotspots */}
-                  <div className="relative aspect-[16/9] w-full overflow-hidden select-none bg-slate-950">
-                    <img
-                      src="/landing/hero_salon_station_2_5d.jpg"
-                      alt="2.5D Cutaway Salon Cutting Station with Vintage Leather Chair and Mirror Tablet"
-                      className="w-full h-full object-cover transition-transform duration-700"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-slate-950/20 pointer-events-none" />
+          {/* Interactive 16:9 Diagram or Blueprint Surface */}
+          <div className="relative w-full bg-zinc-950">
+            {activeStationTab === "photo" ? (
+              <div className="relative aspect-[16/10] sm:aspect-[16/9] w-full overflow-hidden">
+                <img
+                  src="/landing/hero_salon_station_2_5d.jpg"
+                  alt="2.5D Architectural Salon Station Diagram showing mirror tablet, barber chair, door QR stand, WhatsApp pill and token ticket"
+                  fetchPriority="high"
+                  decoding="async"
+                  className="h-full w-full object-cover object-center select-none"
+                />
+                <span className="sr-only">2.5D Architectural Salon Station Diagram</span>
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-zinc-950/70 via-transparent to-zinc-950/20" />
 
-                    {/* SPATIAL HOTSPOT 1: Stylist Mirror Touchpad (Left Mirror) */}
-                    <button
+                {/* Interactive Station Hotspots */}
+                {HOTSPOTS.map((spot) => {
+                  const isActive = activeHotspot === spot.id;
+                  const colors = HOTSPOT_COLOR_CLASSES[spot.color];
+                  return (
+                    <motion.button
+                      key={spot.id}
                       type="button"
-                      onClick={() => {
-                        setActiveHotspot("tablet");
-                        playStationChime();
+                      data-hotspot-id={spot.id}
+                      aria-label={`Inspect ${spot.label}`}
+                      onMouseEnter={() => setActiveHotspot(spot.id)}
+                      onFocus={() => setActiveHotspot(spot.id)}
+                      onClick={() => setActiveHotspot(spot.id)}
+                      style={{ top: spot.coords.top, left: spot.coords.left }}
+                      whileHover={{ scale: 1.14 }}
+                      whileTap={{ scale: 0.94 }}
+                      animate={{
+                        scale: isActive ? 1.12 : 1,
                       }}
-                      onMouseEnter={() => setActiveHotspot("tablet")}
-                      style={{ top: hotspotsData.tablet.position.top, left: hotspotsData.tablet.position.left }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 z-20 group focus:outline-none transition-transform duration-300 ${
-                        activeHotspot === "tablet" ? "scale-110" : "hover:scale-105"
-                      }`}
-                      title="Inspect Mirror Tablet"
+                      transition={{ type: "spring", stiffness: 360, damping: 24 }}
+                      className="group absolute -translate-x-1/2 -translate-y-1/2 z-20 flex items-center gap-1.5 min-h-[44px] min-w-[44px] justify-center cursor-pointer focus:outline-none"
                     >
-                      <div className="relative flex items-center justify-center">
-                        <span className="absolute w-8 h-8 rounded-full bg-cyan-400/30 animate-ping" />
-                        <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shadow-lg transition-all ${
-                          activeHotspot === "tablet"
-                            ? "bg-cyan-500 border-white text-slate-950 scale-110 shadow-cyan-400/80"
-                            : "bg-slate-950/90 border-cyan-400 text-cyan-300 shadow-black"
-                        }`}>
-                          <Smartphone className="w-3 h-3" />
-                        </span>
-                        <span className="absolute left-7 top-1/2 -translate-y-1/2 whitespace-nowrap bg-slate-950/90 border border-cyan-400/60 px-2 py-0.5 rounded text-[10px] font-mono text-cyan-200 font-bold shadow-xl backdrop-blur-md">
-                          📱 Mirror Tablet (PIN: 1234)
-                        </span>
-                      </div>
-                    </button>
-
-                    {/* SPATIAL HOTSPOT 2: Barber Hydraulic Chair (Center) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveHotspot("chair");
-                        playStationChime();
-                      }}
-                      onMouseEnter={() => setActiveHotspot("chair")}
-                      style={{ top: hotspotsData.chair.position.top, left: hotspotsData.chair.position.left }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 z-20 group focus:outline-none transition-transform duration-300 ${
-                        activeHotspot === "chair" ? "scale-110" : "hover:scale-105"
-                      }`}
-                      title="Inspect Barber Chair"
-                    >
-                      <div className="relative flex items-center justify-center">
-                        <span className="absolute w-10 h-10 rounded-full bg-emerald-400/30 animate-ping" />
-                        <span className={`w-7 h-7 rounded-full border-2 flex items-center justify-center shadow-lg transition-all ${
-                          activeHotspot === "chair"
-                            ? "bg-emerald-500 border-white text-slate-950 scale-110 shadow-emerald-400/80"
-                            : "bg-slate-950/90 border-emerald-400 text-emerald-300 shadow-black"
-                        }`}>
-                          <Armchair className="w-3.5 h-3.5" />
-                        </span>
-                        <span className="absolute left-8 top-1/2 -translate-y-1/2 whitespace-nowrap bg-slate-950/90 border border-emerald-400/60 px-2 py-0.5 rounded text-[10px] font-mono text-emerald-200 font-bold shadow-xl backdrop-blur-md">
-                          💺 Chair #1 ({currentGuest})
-                        </span>
-                      </div>
-                    </button>
-
-                    {/* SPATIAL HOTSPOT 3: Paper Token Stub (Counter Right) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveHotspot("ticket");
-                        playStationChime();
-                      }}
-                      onMouseEnter={() => setActiveHotspot("ticket")}
-                      style={{ top: hotspotsData.ticket.position.top, left: hotspotsData.ticket.position.left }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 z-20 group focus:outline-none transition-transform duration-300 ${
-                        activeHotspot === "ticket" ? "scale-110" : "hover:scale-105"
-                      }`}
-                      title="Inspect Paper Ticket"
-                    >
-                      <div className="relative flex items-center justify-center">
-                        <span className="absolute w-8 h-8 rounded-full bg-amber-400/30 animate-ping" />
-                        <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shadow-lg transition-all ${
-                          activeHotspot === "ticket"
-                            ? "bg-amber-500 border-white text-slate-950 scale-110 shadow-amber-400/80"
-                            : "bg-slate-950/90 border-amber-400 text-amber-300 shadow-black"
-                        }`}>
-                          <Clock className="w-3 h-3" />
-                        </span>
-                        <span className="absolute right-7 top-1/2 -translate-y-1/2 whitespace-nowrap bg-slate-950/90 border border-amber-400/60 px-2 py-0.5 rounded text-[10px] font-mono text-amber-200 font-bold shadow-xl backdrop-blur-md">
-                          🎟️ Ticket #{nextTicket}
-                        </span>
-                      </div>
-                    </button>
-
-                    {/* SPATIAL HOTSPOT 4: WhatsApp Summon Alert (Floating Upper Right) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveHotspot("whatsapp");
-                        playStationChime();
-                      }}
-                      onMouseEnter={() => setActiveHotspot("whatsapp")}
-                      style={{ top: hotspotsData.whatsapp.position.top, left: hotspotsData.whatsapp.position.left }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 z-20 group focus:outline-none transition-transform duration-300 ${
-                        activeHotspot === "whatsapp" ? "scale-110" : "hover:scale-105"
-                      }`}
-                      title="Inspect WhatsApp Dispatch"
-                    >
-                      <div className="relative flex items-center justify-center">
-                        <span className="absolute w-8 h-8 rounded-full bg-[#25D366]/30 animate-ping" />
-                        <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shadow-lg transition-all ${
-                          activeHotspot === "whatsapp"
-                            ? "bg-[#25D366] border-white text-slate-950 scale-110 shadow-emerald-400/80"
-                            : "bg-slate-950/90 border-[#25D366] text-emerald-300 shadow-black"
-                        }`}>
-                          <MessageSquare className="w-3 h-3" />
-                        </span>
-                        <span className="absolute right-7 top-1/2 -translate-y-1/2 whitespace-nowrap bg-slate-950/90 border border-emerald-400/60 px-2 py-0.5 rounded text-[10px] font-mono text-emerald-200 font-bold shadow-xl backdrop-blur-md">
-                          💬 Auto-WhatsApp Ping
-                        </span>
-                      </div>
-                    </button>
-
-                    {/* SPATIAL HOTSPOT 5: Tool Sanitizer & Shears (Counter Left) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveHotspot("tools");
-                        playStationChime();
-                      }}
-                      onMouseEnter={() => setActiveHotspot("tools")}
-                      style={{ top: hotspotsData.tools.position.top, left: hotspotsData.tools.position.left }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 z-20 group focus:outline-none transition-transform duration-300 ${
-                        activeHotspot === "tools" ? "scale-110" : "hover:scale-105"
-                      }`}
-                      title="Inspect Clean Counter"
-                    >
-                      <div className="relative flex items-center justify-center">
-                        <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shadow-lg transition-all ${
-                          activeHotspot === "tools"
-                            ? "bg-slate-300 border-white text-slate-950 scale-110 shadow-white/80"
-                            : "bg-slate-950/90 border-slate-400 text-slate-300 shadow-black"
-                        }`}>
-                          <Scissors className="w-3 h-3" />
-                        </span>
-                        <span className="absolute left-7 top-1/2 -translate-y-1/2 whitespace-nowrap bg-slate-950/90 border border-slate-600 px-2 py-0.5 rounded text-[10px] font-mono text-slate-200 font-semibold shadow-xl backdrop-blur-md">
-                          ✂️ Zero PC Clutter
-                        </span>
-                      </div>
-                    </button>
-
-                    {/* Dynamic Interactive Call Next Action Overlay Pill */}
-                    <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 z-20 pointer-events-auto">
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          onClick={handleSimulateCallNext}
-                          size="sm"
-                          className="bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold gap-2 text-xs h-9 px-4 shadow-xl shadow-emerald-950/80 active:scale-95 transition-transform"
-                        >
-                          <Scissors className="h-3.5 w-3.5 text-amber-300" />
-                          <span>Simulate 1-Tap Barber Call Next</span>
-                        </Button>
-                        {simulatedCalled && (
-                          <Button
-                            type="button"
-                            onClick={handleResetSimulation}
-                            size="sm"
-                            variant="outline"
-                            className="border-slate-700 bg-slate-950/80 text-slate-300 text-xs h-9 px-2.5"
-                            title="Reset"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
-
-                      <div className="bg-slate-950/90 backdrop-blur-md px-3 py-1.5 rounded-xl border border-emerald-500/40 text-xs font-mono text-emerald-300 shadow-xl flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                        <span>Live Bill: #{currentTicket} {currentGuest} · ₹{liveBill}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Mobile Quick-Thumb Switcher (Generous >=48px Touch Targets) */}
-                  <div className="p-3 bg-slate-900/95 border-t border-slate-800 flex items-center gap-2 overflow-x-auto no-scrollbar">
-                    <span className="text-[11px] font-mono text-slate-400 uppercase font-bold shrink-0 hidden sm:inline">
-                      Quick Focus:
-                    </span>
-                    {(
-                      [
-                        { id: "tablet", label: "📱 Mirror Tablet", color: "cyan" },
-                        { id: "chair", label: "💺 Chair #1", color: "emerald" },
-                        { id: "ticket", label: "🎟️ Ticket #104", color: "amber" },
-                        { id: "whatsapp", label: "💬 WhatsApp", color: "emerald" },
-                        { id: "tools", label: "✂️ Station Tools", color: "slate" },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveHotspot(item.id);
-                          playStationChime();
-                        }}
-                        className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 transition-all flex items-center gap-1.5 ${
-                          activeHotspot === item.id
-                            ? "bg-slate-800 text-white border-2 border-amber-400 shadow-md"
-                            : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
+                      {/* Radar ping halo */}
+                      <span
+                        className={`absolute h-9 w-9 sm:h-11 sm:w-11 rounded-full ${colors.ring} ${
+                          isActive ? "animate-ping opacity-75" : "opacity-35 group-hover:opacity-65"
+                        }`}
+                      />
+                      {/* Compact numeric marker (never overlaps mobile pixels) */}
+                      <span
+                        className={`relative z-10 flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full border-2 font-mono text-xs font-black shadow-lg transition-all ${colors.dot} ${
+                          isActive ? "ring-4 ring-white/25" : ""
                         }`}
                       >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
+                        {spot.number}
+                      </span>
+                      {/* Desktop floating label pill (hidden on xs/sm to keep mobile visual crisp) */}
+                      <span
+                        className={`hidden md:inline-flex relative z-10 items-center rounded-full border px-2.5 py-1 text-[11px] font-bold backdrop-blur-md shadow-xl transition-all ${
+                          isActive
+                            ? "bg-zinc-950/95 text-white border-amber-400/60"
+                            : "bg-zinc-950/75 text-zinc-200 border-zinc-700/80 group-hover:bg-zinc-950"
+                        }`}
+                      >
+                        {spot.label}
+                      </span>
+                    </motion.button>
+                  );
+                })}
 
-                  {/* Active Equipment Psychological Selling Breakdown Card */}
-                  <div className="p-4 sm:p-5 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 border-t border-slate-800 text-left">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2">
-                        <Badge
-                          variant="outline"
-                          className="text-xs border-amber-500/40 text-amber-300 bg-amber-500/10 font-mono"
-                        >
-                          {activeData.badge}
-                        </Badge>
-                        <h4 className="text-sm font-bold text-white">{activeData.headline}</h4>
-                      </div>
-                      <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-950/80 px-2.5 py-1 rounded-lg border border-emerald-800/80 self-start sm:self-auto">
-                        {activeData.roiHighlight}
+                {/* Active Hotspot Floating Inspector Overlay (Desktop bottom-left, concise) */}
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={activeSpec.id}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 6 }}
+                    transition={{ duration: 0.22 }}
+                    className="hidden md:block absolute bottom-4 left-4 right-auto max-w-md z-30 rounded-2xl border border-zinc-700/80 bg-zinc-950/90 backdrop-blur-xl p-4 shadow-2xl"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                        {activeSpec.psychologyHook}
+                      </span>
+                      <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-mono font-bold text-emerald-300">
+                        {activeSpec.metricBadge}
                       </span>
                     </div>
-                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                      {activeData.psychology}
+                    <h3 className="text-base font-extrabold text-white">{activeSpec.headline}</h3>
+                    <p className="mt-1 text-xs text-zinc-300 leading-relaxed">{activeSpec.summary}</p>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+            ) : (
+              <div className="p-4 sm:p-6 bg-zinc-950">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                    2.5D Architectural Salon Station Diagram (SVG Vector Schematic)
+                  </span>
+                  <span className="text-xs font-mono text-emerald-400">Zero Image Overhead</span>
+                </div>
+                <SalonStationIsometricIllustration
+                  activeTicket={`#${currentTicket}`}
+                  liveBill={`₹${liveBill}`}
+                />
+              </div>
+            )}
+
+            {/* Quick Focus Pill Bar + Simulation Strip + Hotspot Details (Crisp on both Mobile & Desktop) */}
+            <div className="border-t border-zinc-800 bg-zinc-900/90 p-3.5 sm:p-5 space-y-4">
+              {/* Interactive Simulate Call-Next Control Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-gradient-to-r from-amber-500/10 via-zinc-900 to-emerald-500/10 p-3.5">
+                <div className="flex items-center gap-3">
+                  <motion.div
+                    animate={simulatedCalled ? { rotate: [0, -14, 14, -8, 0] } : {}}
+                    transition={{ duration: 0.45 }}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 shrink-0"
+                  >
+                    <Volume2 className="h-5 w-5" />
+                  </motion.div>
+                  <div>
+                    <div className="text-xs sm:text-sm font-extrabold text-white">
+                      {simulatedCalled
+                        ? `Chair #1 Summoned #${currentTicket} (${currentGuest})`
+                        : `Station Ready — Haircut in progress for #${currentTicket} (${currentGuest})`}
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      {simulatedCalled
+                        ? `Web Audio chime played on chair tablet + WhatsApp ping delivered to ${currentGuest}.`
+                        : `Next ticket #${nextTicket} (${nextGuest}) holding PIN: 1234 in chai lounge.`}
                     </p>
                   </div>
                 </div>
-              ) : (
-                <div className="p-2 sm:p-4">
-                  <SalonStationIsometricIllustration activeTicket="#103" liveBill="₹140" />
-                </div>
-              )}
-            </div>
 
-            {/* 6. 4-Layer Tactile 3D Card Architecture (Granite/Leather Base + Ticket + Tools + WhatsApp Summon) */}
-            <CardContainer className="w-full" containerClassName="py-1">
-              <CardBody className="relative w-full">
-                {/* Layer 0: Polished Salon Station Dark Granite / Emerald Leather Base */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-5 relative z-10">
-                  {/* Layer 1 (translateZ 30px): Physical Pocket Ticket #104 with Serrated Tear Notches & Barcode */}
-                  <CardItem
-                    translateZ={30}
-                    className={`rounded-2xl border-2 transition-all p-5 flex flex-col justify-between space-y-4 shadow-2xl relative overflow-hidden group cursor-pointer ${
-                      activeHotspot === "ticket"
-                        ? "border-amber-400 bg-gradient-to-b from-amber-950/60 via-slate-900/95 to-[#0d120f] ring-2 ring-amber-400/30"
-                        : "border-amber-500/50 bg-gradient-to-b from-amber-950/40 via-slate-900/95 to-[#0d120f]"
-                    }`}
-                    onClick={() => {
-                      setActiveHotspot("ticket");
-                      playStationChime();
-                    }}
-                  >
-                    {/* Physical Ticket Serrated Side Notches */}
-                    <div className="absolute -left-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[#080c0a] border-r-2 border-amber-500/50" />
-                    <div className="absolute -right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[#080c0a] border-l-2 border-amber-500/50" />
+                <Button
+                  type="button"
+                  onClick={handleSimulateCallNext}
+                  className={`min-h-[44px] rounded-xl px-4 font-extrabold text-xs sm:text-sm shrink-0 transition-all shadow-lg ${
+                    simulatedCalled
+                      ? "bg-emerald-500 hover:bg-emerald-400 text-zinc-950"
+                      : "bg-amber-500 hover:bg-amber-400 text-zinc-950"
+                  }`}
+                >
+                  {simulatedCalled ? (
+                    <>
+                      <RotateCcw className="mr-2 h-4 w-4" />
+                      Reset Chair Simulation
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="mr-2 h-4 w-4" />
+                      Simulate 1-Tap Barber Call Next
+                    </>
+                  )}
+                </Button>
+              </div>
 
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                          <Smartphone className="h-3.5 w-3.5" />
-                          Paper Token Stub
-                        </span>
-                        <Badge variant="default" className="text-[10px] bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30">
-                          Step Out for Tea
-                        </Badge>
-                      </div>
-
-                      <div className="mt-3 flex items-baseline justify-between">
-                        <div>
-                          <div className="text-4xl font-black text-white tracking-tight">#{nextTicket}</div>
-                          <div className="text-xs font-semibold text-slate-200 mt-0.5">{nextGuest}</div>
-                        </div>
-                        {/* Realistic Barcode */}
-                        <div className="text-right">
-                          <div className="font-mono text-[9px] text-slate-500">SQ-104-RMSH</div>
-                          <div className="flex gap-0.5 mt-1 justify-end h-6 items-end">
-                            <div className="w-1 h-5 bg-slate-300" />
-                            <div className="w-0.5 h-6 bg-slate-100" />
-                            <div className="w-1.5 h-4 bg-slate-300" />
-                            <div className="w-0.5 h-6 bg-white" />
-                            <div className="w-1 h-5 bg-slate-200" />
-                            <div className="w-0.5 h-6 bg-slate-400" />
-                          </div>
-                        </div>
-                      </div>
-
-                      <p className="text-xs text-slate-300 mt-2">
-                        Service: <strong className="text-white">Haircut + Beard Trim</strong> (Combo)
-                      </p>
-                    </div>
-
-                    <div className="pt-3 border-t border-amber-900/60 flex items-center justify-between text-xs">
-                      <span className="text-slate-400 flex items-center gap-1">
-                        <Clock className="h-3.5 w-3.5 text-amber-400" />
-                        Est. Wait Time:
-                      </span>
-                      <span className="text-amber-400 font-bold font-mono">
-                        {formatCountdown(countdownSeconds)} (2 ahead)
-                      </span>
-                    </div>
-                  </CardItem>
-
-                  {/* Layer 3 (translateZ 90px): WhatsApp Summon Chat Pill ("Chair #1 Ready for Amit") */}
-                  <CardItem
-                    translateZ={90}
-                    className={`rounded-2xl border-2 transition-all p-5 flex flex-col justify-between space-y-4 shadow-2xl relative group cursor-pointer ${
-                      activeHotspot === "whatsapp" || simulatedCalled
-                        ? "border-emerald-400 bg-gradient-to-b from-[#075E54]/45 via-slate-900/95 to-[#091510] ring-2 ring-emerald-400/30"
-                        : "border-emerald-500/60 bg-gradient-to-b from-[#075E54]/30 via-slate-900/95 to-[#091510]"
-                    }`}
-                    onClick={() => {
-                      setActiveHotspot("whatsapp");
-                      playStationChime();
-                    }}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          WhatsApp Summon Pill
-                        </span>
-                        <Badge variant="default" className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                          {simulatedCalled ? "⚡ Just Dispatched" : "Auto-Dispatched"}
-                        </Badge>
-                      </div>
-
-                      {/* Authentic WhatsApp Chat Bubble */}
-                      <div className="mt-3 p-3.5 rounded-2xl rounded-tl-sm bg-[#075E54]/45 border border-[#128C7E]/50 text-[11px] text-slate-100 font-sans leading-relaxed shadow-inner">
-                        <div className="flex items-center justify-between text-emerald-300 font-bold text-[10px] mb-1">
-                          <span>💈 Ramesh Traditional Barber</span>
-                          <span className="text-slate-400 font-mono text-[9px]">16:42</span>
-                        </div>
-                        <p>
-                          Namaste {nextGuest}! Your chair is ready with <strong>Ramesh Kumar</strong>. Please step in within 3 minutes! ✂️
-                        </p>
-                        <div className="mt-1.5 flex items-center justify-end gap-1 text-[9px] text-emerald-400 font-mono font-bold">
-                          <span>Delivered</span>
-                          <span>✓✓</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-emerald-900/60 flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Meta API Gateway:</span>
-                      <span className="text-emerald-400 font-mono font-semibold">&lt; 180 ms</span>
-                    </div>
-                  </CardItem>
-
-                  {/* Layer 2 (translateZ 60px): Floating Chrome Barber Tools & Chair Stylist Touchpad Tablet */}
-                  <CardItem
-                    translateZ={60}
-                    className={`rounded-2xl border-2 transition-all p-5 flex flex-col justify-between space-y-4 shadow-2xl relative group cursor-pointer ${
-                      activeHotspot === "tablet"
-                        ? "border-amber-400 bg-gradient-to-b from-amber-950/50 via-slate-900/95 to-[#0d120f] ring-2 ring-amber-400/30"
-                        : "border-amber-500/50 bg-gradient-to-b from-amber-950/30 via-slate-900/95 to-[#0d120f]"
-                    }`}
-                    onClick={() => {
-                      setActiveHotspot("tablet");
-                      playStationChime();
-                    }}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                          <Scissors className="h-3.5 w-3.5" />
-                          Chair Mirror Touchpad
-                        </span>
-                        <Badge variant="default" className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                          Chair #1 Active
-                        </Badge>
-                      </div>
-
-                      <div className="mt-3 bg-slate-950/90 p-3.5 rounded-xl border border-slate-800 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p className="text-[10px] text-slate-400 uppercase tracking-wider font-mono">In Chair Now</p>
-                            <p className="text-base font-bold text-white">#{currentTicket} · {currentGuest}</p>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-[10px] text-slate-400 uppercase tracking-wider font-mono">Live Bill</p>
-                            <p className="text-lg font-black text-emerald-400 font-mono">₹{liveBill}</p>
-                          </div>
-                        </div>
-                        <div className="text-[11px] text-slate-300 flex items-center gap-1.5">
-                          <Scissors className="h-3 w-3 text-amber-400" />
-                          <span>Haircut in progress (Combo)</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-amber-900/60 flex items-center justify-between">
-                      <Link
-                        href="/s/ramesh-barber/station"
-                        className="text-xs font-bold text-amber-300 hover:text-white flex items-center gap-1.5 transition-colors group-hover:underline"
+              {/* Wrapping Quick Focus Selector Strip (Zero Horizontal Overflow) */}
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-400 mr-1">
+                    Quick Focus:
+                  </span>
+                  {HOTSPOTS.map((spot) => {
+                    const isActive = activeHotspot === spot.id;
+                    return (
+                      <motion.button
+                        key={spot.id}
+                        type="button"
+                        whileTap={{ scale: 0.96 }}
+                        onClick={() => setActiveHotspot(spot.id)}
+                        className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                          isActive
+                            ? "border-amber-400 bg-amber-500/20 text-amber-200 shadow-sm"
+                            : "border-zinc-700/80 bg-zinc-950/70 text-zinc-300 hover:border-zinc-500 hover:text-white"
+                        }`}
                       >
-                        <span>Launch Station Numpad</span>
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </Link>
-                      <span className="text-[10px] font-mono text-slate-300 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                        PIN: 1234
-                      </span>
-                    </div>
-                  </CardItem>
+                        <span className="font-mono text-amber-400 mr-1.5">{spot.number}.</span>
+                        {spot.label}
+                      </motion.button>
+                    );
+                  })}
                 </div>
-              </CardBody>
-            </CardContainer>
 
-            {/* Bottom Vanity Shelf Accent */}
-            <div className="relative z-10 mt-5 pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between text-xs text-slate-400 font-mono gap-3">
-              <span className="flex items-center gap-1.5 text-amber-300/90">
-                <Flame className="h-3.5 w-3.5 text-amber-400" />
-                <span>Zero Server Loops · Client RAM &amp; Web Audio Accelerated</span>
-              </span>
-              <span className="text-slate-400">
-                Mounted on 4K Mirror Touchscreens &amp; Android Tablets
-              </span>
+                {/* Mobile & Tablet Active Hotspot Card (Synced directly under pills so photo stays unobstructed) */}
+                <div className="md:hidden rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                      {activeSpec.psychologyHook}
+                    </span>
+                    <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-mono font-bold text-emerald-300">
+                      {activeSpec.metricBadge}
+                    </span>
+                  </div>
+                  <h3 className="text-sm font-extrabold text-white">{activeSpec.headline}</h3>
+                  <p className="mt-1 text-xs text-zinc-400 leading-relaxed">{activeSpec.summary}</p>
+                </div>
+              </div>
             </div>
           </div>
         </ContainerScroll>
+      </div>
+
+      {/* 3. Multi-Plane 2.5D Pocket Ticket & Salon Owner Value Proposition Stage */}
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 mt-6 sm:mt-10 relative z-10">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center rounded-3xl border border-zinc-800/80 bg-zinc-900/60 backdrop-blur-md p-5 sm:p-8 shadow-2xl">
+          {/* Left Copy Column */}
+          <div className="lg:col-span-6 space-y-5 text-left">
+            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
+              <Layers className="h-3.5 w-3.5" />
+              Zero Wash-Hand Friction • Multi-Plane Ticket
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-white leading-tight">
+              Your customer holds an un-losable <span className="text-amber-400">2.5D Pocket Ticket</span> with live chair countdown.
+            </h2>
+            <p className="text-sm text-zinc-300 leading-relaxed">
+              No app install barrier. Guests walk up to your <strong className="text-white">Door QR Acrylic Stand</strong>, grab digital token{" "}
+              <strong className="text-amber-300">#{nextTicket}</strong> with <strong className="text-white">PIN: 1234</strong> verification, and wait comfortably outside while you clear Chair #1 with{" "}
+              <strong className="text-emerald-400">Zero Wash-Hand Friction</strong>.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <motion.div
+                whileHover={{ y: -3 }}
+                className="rounded-2xl border border-zinc-800 bg-zinc-950/75 p-3.5"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-300 mb-1">
+                  <Scissors className="h-4 w-4" />
+                  Chair Mirror Touchpad
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Built for wet hands — single oversized tap finishes billing (₹{liveBill}) & chimes next client.
+                </p>
+              </motion.div>
+
+              <motion.div
+                whileHover={{ y: -3 }}
+                className="rounded-2xl border border-zinc-800 bg-zinc-950/75 p-3.5"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-300 mb-1">
+                  <TrendingUp className="h-4 w-4" />
+                  +₹24,000+ Monthly Retained
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Walkers who see exact waiting time (e.g. {formatCountdown(countdownSeconds)}) rarely leave for rivals.
+                </p>
+              </motion.div>
+            </div>
+          </div>
+
+          {/* Right 3D Card Multi-Plane translateZ Showcase */}
+          <div className="lg:col-span-6 flex justify-center">
+            <CardContainer containerClassName="py-2 w-full max-w-md">
+              <CardBody className="relative group/card w-full rounded-3xl border border-zinc-700/80 bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 p-5 sm:p-6 shadow-2xl">
+                {/* Layer 0 Badge Header */}
+                <CardItem translateZ="30" className="w-full flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="text-xs font-black uppercase tracking-wider text-zinc-200">
+                      Paper Token Stub
+                    </span>
+                  </div>
+                  <span className="rounded-full bg-amber-500/20 border border-amber-500/35 px-2.5 py-0.5 text-[10px] font-mono font-bold text-amber-300">
+                    PIN: 1234
+                  </span>
+                </CardItem>
+
+                {/* Layer 1 Ticket Body */}
+                <CardItem
+                  translateZ="55"
+                  className="w-full rounded-2xl border border-dashed border-amber-500/40 bg-zinc-950/90 p-4 shadow-xl"
+                >
+                  <div className="flex items-start justify-between gap-2 border-b border-zinc-800 pb-3">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">
+                        Ramesh Traditional Barber
+                      </span>
+                      <div className="mt-1 flex items-baseline gap-2">
+                        <span className="text-3xl font-black font-mono text-amber-400">
+                          #{nextTicket}
+                        </span>
+                        <span className="text-sm font-bold text-white">{nextGuest}</span>
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white p-1.5 shadow-sm">
+                      <QrCode className="h-8 w-8 text-zinc-950" />
+                    </div>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-lg bg-zinc-900/90 p-2 border border-zinc-800">
+                      <div className="text-[9px] uppercase text-zinc-500 font-bold">Service</div>
+                      <div className="text-xs font-bold text-zinc-100 mt-0.5">Haircut</div>
+                    </div>
+                    <div className="rounded-lg bg-zinc-900/90 p-2 border border-zinc-800">
+                      <div className="text-[9px] uppercase text-zinc-500 font-bold">Chair Bay</div>
+                      <div className="text-xs font-bold text-emerald-400 mt-0.5">Chair #1</div>
+                    </div>
+                    <div className="rounded-lg bg-zinc-900/90 p-2 border border-zinc-800">
+                      <div className="text-[9px] uppercase text-zinc-500 font-bold">Est. Call</div>
+                      <div className="text-xs font-bold font-mono text-amber-300 mt-0.5">
+                        {formatCountdown(countdownSeconds)}
+                      </div>
+                    </div>
+                  </div>
+                </CardItem>
+
+                {/* Layer 2 Floating Salon Hardware Motif */}
+                <CardItem translateZ="70" className="w-full flex items-center justify-between mt-4 px-1">
+                  <div className="flex items-center gap-2 text-zinc-300">
+                    <ScissorsShearsVector size={22} className="text-amber-400" />
+                    <StraightRazorVector size={22} className="text-zinc-400" />
+                    <span className="text-[11px] font-semibold text-zinc-400">Offline Cache Ready</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-[11px] font-bold text-emerald-400">
+                    <Clock className="h-3.5 w-3.5" />
+                    Auto-Summon Armed
+                  </div>
+                </CardItem>
+
+                {/* Layer 3 WhatsApp Summon Pill */}
+                <CardItem
+                  translateZ="90"
+                  className="w-full mt-4 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2.5 flex items-center justify-between shadow-lg"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MessageSquare className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <div>
+                      <div className="text-[11px] font-black text-emerald-200">
+                        WhatsApp Summon Pill
+                      </div>
+                      <div className="text-[10px] text-emerald-300/80">
+                        “Chair #1 Ready for {nextGuest} — Walk in now”
+                      </div>
+                    </div>
+                  </div>
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                </CardItem>
+              </CardBody>
+            </CardContainer>
+          </div>
+        </div>
       </div>
     </section>
   );

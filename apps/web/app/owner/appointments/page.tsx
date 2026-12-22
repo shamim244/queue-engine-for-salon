@@ -9,6 +9,7 @@ import { Card, CardHeader, CardTitle, CardContent, CardDescription, CardFooter }
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Calendar,
   CalendarCheck,
@@ -36,6 +37,7 @@ function OwnerAppointmentsContent() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Policy State
@@ -103,14 +105,18 @@ function OwnerAppointmentsContent() {
     }
   };
 
-  const handleResetToDefault = async () => {
-    if (!confirm("Are you sure you want to reset this salon to inherit platform defaults?")) return;
+  const handleResetToDefault = () => {
+    setConfirmResetOpen(true);
+  };
+
+  const confirmResetToDefault = async () => {
     setResetting(true);
     try {
       const res = await api.appointments.resetPolicyToDefault(currentSlug);
       if (res?.success) {
         await fetchPolicy();
         showToast("Reset to platform default policy successfully!", "success");
+        setConfirmResetOpen(false);
       }
     } catch (err: any) {
       showToast(err.message || "Failed to reset policy", "error");
@@ -561,6 +567,17 @@ function OwnerAppointmentsContent() {
           </CardFooter>
         </Card>
       </form>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        onOpenChange={setConfirmResetOpen}
+        title="Reset Appointment Policy"
+        description="Are you sure you want to reset this salon to inherit platform defaults?"
+        confirmLabel="Reset to Defaults"
+        variant="warning"
+        loading={resetting}
+        onConfirm={confirmResetToDefault}
+      />
     </div>
   );
 }

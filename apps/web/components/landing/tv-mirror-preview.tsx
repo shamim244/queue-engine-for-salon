@@ -27,7 +27,7 @@ export const TvMirrorPreview: React.FC<SectionProps> = ({ config }) => {
   }, []);
 
   return (
-    <section id="tv-mirror" className="py-24 bg-[#0a0f0d] relative overflow-hidden">
+    <section id="tv-mirror" className="py-24 bg-[#0a0f0d]/70 backdrop-blur-[1px] relative overflow-hidden">
       {/* Background Ambient Glows */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[850px] h-[450px] bg-gradient-to-r from-teal-600/10 via-emerald-600/15 to-transparent blur-[160px] pointer-events-none rounded-full" />
       <div className="absolute top-10 left-10 w-[300px] h-[300px] bg-amber-500/5 blur-[120px] pointer-events-none rounded-full" />
@@ -54,6 +54,8 @@ export const TvMirrorPreview: React.FC<SectionProps> = ({ config }) => {
             <img
               src="/landing/salon_lounge_departure_tv.jpg"
               alt="Luxury Salon Waiting Lounge with 65-inch 4K OLED Departure TV and Emerald Chesterfield Sofa"
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover group-hover:scale-102 transition-transform duration-700"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent pointer-events-none" />

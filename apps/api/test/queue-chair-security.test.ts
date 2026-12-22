@@ -2,9 +2,8 @@ import { describe, it, expect, beforeAll } from 'bun:test';
 import { Elysia } from 'elysia';
 import { queueRoutes } from '../src/routes/queue.routes';
 import { queueEngine } from '../src/engine/queue-engine';
-import { repository } from '../src/db/repositories';
+import { repository, seedDemoData } from '../src/db/repositories';
 import { authService } from '../src/auth/auth-service';
-import { initDatabase } from '../src/db/mysql';
 
 describe('Queue In-Chair Cancellation & Checkout Security Guards', () => {
   let app: Elysia;
@@ -17,7 +16,8 @@ describe('Queue In-Chair Cancellation & Checkout Security Guards', () => {
   let customerPhone: string;
 
   beforeAll(async () => {
-    await initDatabase();
+    seedDemoData();
+    await authService.seedDefaultUsers();
     app = new Elysia().use(queueRoutes);
 
     const ts = Date.now();

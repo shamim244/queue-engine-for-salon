@@ -7,14 +7,17 @@ import { authService } from '../src/auth/auth-service';
 
 describe('Admin Telemetry, Configuration, and Onboarding API', () => {
   const app = new Elysia().use(adminRoutes).use(salonRoutes);
+  let adminHeaders: Record<string, string> = {};
 
   beforeEach(async () => {
     seedDemoData();
     await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
   });
 
   it('GET /api/admin/stats should return system telemetry and health status', async () => {
-    const res = await app.handle(new Request('http://localhost/api/admin/stats'));
+    const res = await app.handle(new Request('http://localhost/api/admin/stats', { headers: adminHeaders }));
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.totalSalons).toBeGreaterThanOrEqual(1);
@@ -26,7 +29,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
   });
 
   it('GET /api/admin/settings should return platform configuration defaults', async () => {
-    const res = await app.handle(new Request('http://localhost/api/admin/settings'));
+    const res = await app.handle(new Request('http://localhost/api/admin/settings', { headers: adminHeaders }));
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.general).toBeDefined();
@@ -53,7 +56,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const postRes = await app.handle(
       new Request('http://localhost/api/admin/settings', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify(updatePayload),
       })
     );
@@ -63,14 +66,14 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     expect(postData.general?.platformName || postData.settings?.general?.platformName).toBe('Engine Que Pro Edition');
 
     // Verify GET retrieves updated settings
-    const getRes = await app.handle(new Request('http://localhost/api/admin/settings'));
+    const getRes = await app.handle(new Request('http://localhost/api/admin/settings', { headers: adminHeaders }));
     const getData = await getRes.json();
     expect(getData.general.platformName).toBe('Engine Que Pro Edition');
     expect(getData.appearance.themeAccent).toBe('violet');
   });
 
   it('GET /api/admin/audit-logs should return audit trail entries', async () => {
-    const res = await app.handle(new Request('http://localhost/api/admin/audit-logs'));
+    const res = await app.handle(new Request('http://localhost/api/admin/audit-logs', { headers: adminHeaders }));
     expect(res.status).toBe(200);
     const logs = await res.json();
     expect(Array.isArray(logs)).toBe(true);
@@ -89,7 +92,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const activateRes = await app.handle(
       new Request('http://localhost/api/admin/kill-switch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           active: true,
           message: 'Emergency maintenance lockdown',
@@ -105,7 +108,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const deactivateRes = await app.handle(
       new Request('http://localhost/api/admin/kill-switch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           active: false,
           message: 'All systems normal',
@@ -162,7 +165,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     expect(authContext?.user.salonId).toBe(data.salon.id);
 
     // Verify audit log recorded onboarding
-    const auditRes = await app.handle(new Request('http://localhost/api/admin/audit-logs'));
+    const auditRes = await app.handle(new Request('http://localhost/api/admin/audit-logs', { headers: adminHeaders }));
     const logs = await auditRes.json();
     const onboardLog = logs.find((l: any) => l.action === 'TENANT_ONBOARDED');
     expect(onboardLog).toBeDefined();
@@ -172,7 +175,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const res = await app.handle(
       new Request('http://localhost/api/admin/test-notification', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           phone: '+91 98765 43210',
           message: 'Diagnostic test message',
@@ -239,7 +242,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
   });
 
   it('GET /api/admin/workers/stats should return background worker telemetry', async () => {
-    const res = await app.handle(new Request('http://localhost/api/admin/workers/stats'));
+    const res = await app.handle(new Request('http://localhost/api/admin/workers/stats', { headers: adminHeaders }));
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.success).toBe(true);
@@ -252,6 +255,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const res = await app.handle(
       new Request('http://localhost/api/admin/workers/retry-failed', {
         method: 'POST',
+        headers: adminHeaders,
       })
     );
     expect(res.status).toBe(200);
@@ -264,7 +268,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const res = await app.handle(
       new Request('http://localhost/api/admin/workers/reset-nightly', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ cutoffHours: 12 }),
       })
     );

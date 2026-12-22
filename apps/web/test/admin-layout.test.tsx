@@ -16,6 +16,7 @@ mock.module("next/navigation", () => ({
 }));
 
 import AdminLayout from "../app/admin/layout";
+import AdminProfilePage from "../app/admin/profile/page";
 import { ServiceWorkerRegister } from "../components/sw-register";
 import { AuthContext } from "../lib/auth-context";
 
@@ -65,6 +66,20 @@ describe("Admin Layout & Lucide Module Resolution", () => {
     expect(html).toContain("lucide-chevron-down");
     // Lucide ChevronRight rendered on active route indicator (/admin is active)
     expect(html).toContain("lucide-chevron-right");
+    expect(html).toContain("/admin/profile");
+    expect(html).toContain("admin@engineque.com");
+  });
+
+  it("renders AdminProfilePage cleanly with profile and password forms", () => {
+    const html = renderToString(
+      <AuthContext.Provider value={mockAuthAdmin}>
+        <AdminProfilePage />
+      </AuthContext.Provider>
+    );
+
+    expect(html).toContain("Basic Information &amp; Contact Details");
+    expect(html).toContain("Login Password &amp; Security");
+    expect(html).toContain("admin@engineque.com");
   });
 
   it("renders ServiceWorkerRegister safely in test/dev environment without crashing", () => {

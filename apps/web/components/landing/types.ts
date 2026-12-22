@@ -10,9 +10,12 @@ export type SectionId =
   | "glass_folders"
   | "hardware_rail"
   | "simulator"
+  | "app_snaps"
+  | "features"
   | "tv_mirror"
   | "upi_showcase"
   | "roi_calculator"
+  | "testimonials"
   | "pricing"
   | "partner_banner"
   | "faq";

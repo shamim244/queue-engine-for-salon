@@ -1,14 +1,11 @@
 import { describe, it, expect, beforeAll } from "bun:test";
 import { authService } from "../../src/auth/auth-service";
-import { initDatabase } from "../../src/db/mysql";
+import { seedDemoData } from "../../src/db/repository";
 
 describe("Staff User Mobile Number 10-Digit & Duplicate Validation", () => {
   beforeAll(async () => {
-    try {
-      await initDatabase();
-    } catch {
-      // In-memory fallback
-    }
+    seedDemoData();
+    await authService.seedDefaultUsers();
   });
 
   const randSuffix = Math.floor(Math.random() * 100000);

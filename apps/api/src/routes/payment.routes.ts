@@ -2,8 +2,16 @@ import { Elysia, t } from 'elysia';
 import { paymentService } from '../payment/payment.service';
 import { paymentRepo } from '../db/repositories/payment.repo';
 import { organizationRepo } from '../db/repositories/organization.repo';
+import { requireAuthRole } from '../security/route-auth';
 
 export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
+  .onBeforeHandle(async ({ request, headers, cookie, set }) => {
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    if (pathname.startsWith('/api/payments/admin/')) {
+      const auth = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+      if (!auth.ok) return auth.body;
+    }
+  })
   // 1. Get Public Gateway Config
   .get('/config', async () => {
     const settings = await paymentRepo.getGatewaySettings();

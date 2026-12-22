@@ -109,12 +109,31 @@ export default function BookAppointmentPage({
 
   const todayStr = useMemo(() => getLocalDateString(), []);
 
-  // Fetch Salon Catalog and Dynamic Booking Policy
+  // Fetch Salon Catalog and Dynamic Booking Policy (with instant SWR cache hydration)
   useEffect(() => {
     let isMounted = true;
     setIsNotFound(false);
-    setSalon(null);
-    setLoadingSalon(true);
+    let hasCachedSalon = false;
+    if (typeof window !== "undefined") {
+      try {
+        const cached = localStorage.getItem(`salon_cache_${slug}`);
+        if (cached) {
+          const parsed = JSON.parse(cached) as Salon;
+          if (parsed?.id) {
+            hasCachedSalon = true;
+            setSalon(parsed);
+            setLoadingSalon(false);
+            if (parsed.services?.length > 0) {
+              setSelectedServiceId(parsed.services[0].id);
+            }
+          }
+        }
+      } catch {}
+    }
+    if (!hasCachedSalon) {
+      setSalon(null);
+      setLoadingSalon(true);
+    }
     Promise.all([
       api.salons.get(slug),
       api.appointments.getPolicy(slug).catch(() => null),

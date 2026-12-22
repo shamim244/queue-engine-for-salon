@@ -200,8 +200,11 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
       expect(errEmail.message).toContain('already registered');
 
       // Verify GET /api/admin/users?role=CUSTOMER lists the customer
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
       const adminUsersRes = await app.handle(
-        new Request('http://localhost/api/admin/users?role=CUSTOMER')
+        new Request('http://localhost/api/admin/users?role=CUSTOMER', {
+          headers: { Authorization: `Bearer ${adminAuth?.session?.token || ''}` },
+        })
       );
       expect(adminUsersRes.status).toBe(200);
       const adminUsersData = await adminUsersRes.json();

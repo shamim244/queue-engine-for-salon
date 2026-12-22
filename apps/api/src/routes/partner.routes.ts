@@ -1,37 +1,64 @@
+import crypto from 'node:crypto';
 import { Elysia, t } from 'elysia';
 import { partnerRepo, sanitizePartner } from '../db/repositories/partner.repo';
 import { repository } from '../db/repository';
 import { phoneValidator } from '../security/phone-validator';
 import { uniquenessService } from '../security/uniqueness.service';
+import { requireAuthRole } from '../security/route-auth';
 import type { Partner, PartnerStatus, PartnerPersona, PartnerCommissionModel, PartnerDurationType } from '../engine/types';
 
-export async function resolvePartner(headers: Record<string, string | undefined>, query?: Record<string, string | undefined>): Promise<Partner | null> {
-  const directId = headers['x-partner-id'] || query?.partnerId;
-  if (directId) {
-    const p = await partnerRepo.getPartnerById(directId);
-    if (p) return p;
-  }
+const PARTNER_SESSION_SECRET =
+  process.env.JWT_SECRET || process.env.AUTH_SECRET || 'eq_partner_hmac_dev_key';
 
-  const authHeader = headers['authorization'];
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.substring(7).trim();
-    if (token.startsWith('part_sess_')) {
-      // Token format: part_sess_<partnerId>_<timestamp>
-      // Strip 'part_sess_' prefix and remove trailing _<timestamp>
-      const rest = token.slice('part_sess_'.length);
-      const lastUnderscore = rest.lastIndexOf('_');
-      const partnerId = lastUnderscore !== -1 ? rest.substring(0, lastUnderscore) : rest;
-      if (partnerId) {
-        const p = await partnerRepo.getPartnerById(partnerId);
-        if (p) return p;
-      }
-    }
-    // Also try token as partner id
-    const p = await partnerRepo.getPartnerById(token);
-    if (p) return p;
-  }
+export function issuePartnerSessionToken(partnerId: string): string {
+  const ts = Date.now().toString();
+  const sig = crypto
+    .createHmac('sha256', PARTNER_SESSION_SECRET)
+    .update(`${partnerId}:${ts}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `part_sess_${partnerId}_${ts}_${sig}`;
+}
 
-  return null;
+export function verifyPartnerSessionToken(token: string): string | null {
+  if (!token || !token.startsWith('part_sess_')) return null;
+  const rest = token.slice('part_sess_'.length);
+  const sigIdx = rest.lastIndexOf('_');
+  if (sigIdx <= 0) return null;
+  const sig = rest.slice(sigIdx + 1);
+  const prefix = rest.slice(0, sigIdx);
+  const tsIdx = prefix.lastIndexOf('_');
+  if (tsIdx <= 0) return null;
+  const partnerId = prefix.slice(0, tsIdx);
+  const ts = prefix.slice(tsIdx + 1);
+  if (!partnerId || !/^\d+$/.test(ts) || !/^[a-f0-9]{24}$/i.test(sig)) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', PARTNER_SESSION_SECRET)
+    .update(`${partnerId}:${ts}`)
+    .digest('hex')
+    .slice(0, 24);
+
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return partnerId;
+}
+
+export async function resolvePartner(
+  headers: Record<string, string | undefined>,
+  _query?: Record<string, string | undefined>
+): Promise<Partner | null> {
+  const authHeader = headers['authorization'] || headers['Authorization'];
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.substring(7).trim();
+  const partnerId = verifyPartnerSessionToken(token);
+  if (!partnerId) {
+    return null;
+  }
+  return await partnerRepo.getPartnerById(partnerId);
 }
 
 export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
@@ -106,7 +133,7 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
       if (password) {
         try {
           const authResult = await partnerRepo.authenticatePartner({ identifier, password });
-          const token = `part_sess_${authResult.partner.id}_${Date.now()}`;
+          const token = issuePartnerSessionToken(authResult.partner.id);
           return {
             success: true,
             token,
@@ -161,7 +188,7 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
         return { success: false, message: 'Your partner account is currently suspended. Please contact support.' };
       }
 
-      const token = `part_sess_${partner.id}_${Date.now()}`;
+      const token = issuePartnerSessionToken(partner.id);
       return {
         success: true,
         token,
@@ -754,8 +781,17 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
     return { success: true };
   });
 
-// Admin Partner Governance Routes
+// Admin Partner Governance Routes (Fail-Closed SUPER_ADMIN Only)
 export const adminPartnerRoutes = new Elysia({ prefix: '/api/v1/admin/partners' })
+  .onBeforeHandle(async ({ headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+  })
   // 1. List All Partners with KPI Aggregates
   .get('/', async ({ query }) => {
     const partners = await partnerRepo.getAllPartners({

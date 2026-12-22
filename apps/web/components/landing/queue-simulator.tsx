@@ -111,7 +111,7 @@ export const QueueSimulator: React.FC<SectionProps> = ({ config }) => {
   };
 
   return (
-    <section id="simulator" className="py-24 bg-[#080d0a] border-y border-slate-800/80 relative overflow-hidden">
+    <section id="simulator" className="py-24 bg-[#080d0a]/75 backdrop-blur-[1px] border-y border-slate-800/80 relative overflow-hidden">
       {/* Warm Salon Studio Halos */}
       <div className="absolute top-1/2 left-1/4 -translate-y-1/2 w-[600px] h-[350px] bg-gradient-to-r from-amber-600/10 via-emerald-600/15 to-transparent blur-[140px] pointer-events-none rounded-full" />
 
@@ -141,6 +141,8 @@ export const QueueSimulator: React.FC<SectionProps> = ({ config }) => {
             <img
               src="/landing/barber_station_mirror_touchpad.jpg"
               alt="Barber Station Mirror Touchpad Tablet with Live Bill and Call Next"
+              loading="lazy"
+              decoding="async"
               className="w-full h-56 object-cover object-center group-hover:scale-102 transition-transform duration-500"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/40 to-transparent pointer-events-none" />

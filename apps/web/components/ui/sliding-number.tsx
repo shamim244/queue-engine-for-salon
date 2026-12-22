@@ -17,7 +17,11 @@ function DigitColumn({ digit, className }: { digit: string; className?: string }
   const isDigit = /^[0-9]$/.test(digit);
 
   if (!isDigit) {
-    return <span className={cn("inline-block", className)}>{digit}</span>;
+    return (
+      <span className={cn("inline-block whitespace-pre", className)}>
+        {digit === " " ? "\u00A0" : digit}
+      </span>
+    );
   }
 
   const num = parseInt(digit, 10);

@@ -152,7 +152,7 @@ export function QueueWalkinForm({
                   Barber Preference &amp; Live Line Load
                 </label>
                 <span className="text-[11px] text-slate-400">
-                  {queueLoadMetrics.activeChairs} chairs active
+                  {queueLoadMetrics.activeChairs} {queueLoadMetrics.activeChairs === 1 ? "chair" : "chairs"} active
                 </span>
               </div>
 

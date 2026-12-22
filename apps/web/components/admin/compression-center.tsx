@@ -150,7 +150,15 @@ export function CompressionCenter() {
     } catch (err: any) {
       console.warn("Primary compression status fetch failed, trying direct fallback:", err);
       try {
-        const raw = await fetch(`${getApiBaseUrl()}/api/admin/compression`);
+        const headers: Record<string, string> = {};
+        if (typeof window !== "undefined") {
+          const token = localStorage.getItem("engine_token");
+          if (token) headers["Authorization"] = `Bearer ${token}`;
+        }
+        const raw = await fetch(`${getApiBaseUrl()}/api/admin/compression`, {
+          credentials: "include",
+          headers,
+        });
         if (raw.ok) {
           const res = await raw.json();
           if (res && res.success) {

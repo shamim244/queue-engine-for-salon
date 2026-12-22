@@ -26,5 +26,8 @@
   },
   "workspaces": [
     "apps/*"
-  ]
+  ],
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
 }

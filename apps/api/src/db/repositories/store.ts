@@ -74,10 +74,18 @@ export const defaultPlatformSettings: PlatformSettings = {
     activeTemplate: '2_5D_SCROLL',
     enabledSections: [
       'hero',
+      'crowd_hero',
+      'workflow_circuit',
+      'glass_folders',
+      'hardware_rail',
+      'services_marquee',
       'simulator',
+      'app_snaps',
+      'features',
       'tv_mirror',
       'upi_showcase',
       'roi_calculator',
+      'testimonials',
       'pricing',
       'partner_banner',
       'faq',
@@ -348,6 +356,7 @@ export function toIsoStringSafe(val?: string | Date | null): string | null {
 
 export function seedDemoData() {
   salonCache.clear();
+  cacheService.clearSync();
   cacheService.clear().catch(() => {});
   memoryStore.tickets.clear();
   memoryStore.ticketSequence.clear();

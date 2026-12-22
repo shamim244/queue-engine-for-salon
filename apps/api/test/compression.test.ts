@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import zlib from 'node:zlib';
 import { app } from '../index';
+import { authService } from '../src/auth/auth-service';
 
 describe('Multi-Tier Adaptive Response Compression Engine', () => {
   it('does NOT compress small payloads (<1KB) even if compression is accepted', async () => {
@@ -80,8 +81,12 @@ describe('Multi-Tier Adaptive Response Compression Engine', () => {
   });
 
   it('provides Admin Compression status, capabilities detection and live benchmarks', async () => {
+    await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
     const res = await app.handle(
-      new Request('http://localhost/api/admin/compression')
+      new Request('http://localhost/api/admin/compression', {
+        headers: { Authorization: `Bearer ${adminAuth?.session?.token || ''}` },
+      })
     );
 
     expect(res.status).toBe(200);

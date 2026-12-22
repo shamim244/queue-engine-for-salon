@@ -1,9 +1,15 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { securityRepo } from '../src/db/repositories/security.repo';
 import { app } from '../index';
+import { authService } from '../src/auth/auth-service';
 
 describe('Task 1: Dynamic Security Settings & Admin Control API', () => {
+  let adminHeaders: Record<string, string> = {};
+
   beforeEach(async () => {
+    await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
     // Reset to defaults before test
     await securityRepo.updateSettings({
       pinMaxAttempts: 5,
@@ -50,6 +56,7 @@ describe('Task 1: Dynamic Security Settings & Admin Control API', () => {
     const res = await app.handle(
       new Request('http://localhost:3000/api/admin/security/settings', {
         method: 'GET',
+        headers: adminHeaders,
       })
     );
 
@@ -65,6 +72,7 @@ describe('Task 1: Dynamic Security Settings & Admin Control API', () => {
       new Request('http://localhost:3000/api/admin/security/settings', {
         method: 'PUT',
         headers: {
+          ...adminHeaders,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

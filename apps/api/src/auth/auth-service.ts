@@ -337,6 +337,31 @@ export const authService = {
     return true;
   },
 
+  sanitizeUser<T extends User>(user: T): Omit<T, 'passwordHash' | 'pinHash'> & { hasPassword: boolean } {
+    const { passwordHash, pinHash, ...safe } = user;
+    return {
+      ...safe,
+      hasPassword: Boolean(passwordHash),
+    };
+  },
+
+  async revokeAllOtherSessions(userId: string, keepToken?: string | null): Promise<boolean> {
+    for (const [t, s] of memorySessions.entries()) {
+      if (s.userId === userId && t !== keepToken) {
+        memorySessions.delete(t);
+      }
+    }
+    if (isMySqlConnected) {
+      const db = getDb();
+      if (keepToken) {
+        await db.query('DELETE FROM sessions WHERE user_id = ? AND token <> ?', [userId, keepToken]);
+      } else {
+        await db.query('DELETE FROM sessions WHERE user_id = ?', [userId]);
+      }
+    }
+    return true;
+  },
+
   async revokeAllUserSessions(userId: string): Promise<boolean> {
     for (const [t, s] of memorySessions.entries()) {
       if (s.userId === userId) memorySessions.delete(t);
@@ -547,6 +572,7 @@ export const authService = {
   async updateUser(
     id: string,
     updates: {
+      username?: string;
       fullName?: string | null;
       email?: string | null;
       phone?: string | null;
@@ -559,9 +585,49 @@ export const authService = {
     const user = await this.getUserById(id);
     if (!user) return null;
 
-    if (updates.fullName !== undefined) user.fullName = updates.fullName;
-    if (updates.email !== undefined) user.email = updates.email;
+    if (updates.username !== undefined) {
+      const cleanUsername = updates.username.trim().toLowerCase();
+      if (!/^[a-z0-9._-]{3,50}$/.test(cleanUsername)) {
+        throw new Error('Username must be 3 to 50 characters using letters, numbers, dots, underscores, or hyphens.');
+      }
+      if (cleanUsername !== user.username) {
+        const existingUsername = await this.getUserByUsername(cleanUsername);
+        if (existingUsername && existingUsername.id !== id) {
+          throw new Error(`Username '${cleanUsername}' is already taken.`);
+        }
+        memoryUsers.delete(user.username);
+        user.username = cleanUsername;
+      }
+    }
+
+    if (updates.fullName !== undefined) {
+      user.fullName = updates.fullName ? updates.fullName.trim() : null;
+    }
+
+    if (updates.email !== undefined) {
+      const prevEmail = user.email ? user.email.toLowerCase() : null;
+      if (updates.email && updates.email.trim()) {
+        const cleanEmail = updates.email.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          throw new Error('Please enter a valid email address.');
+        }
+        const existingEmail = await this.getUserByEmail(cleanEmail);
+        if (existingEmail && existingEmail.id !== id) {
+          throw new Error(`Email address '${cleanEmail}' is already registered to another account.`);
+        }
+        if (prevEmail && prevEmail !== cleanEmail) {
+          memoryUsers.delete(`email:${prevEmail}`);
+        }
+        user.email = cleanEmail;
+        memoryUsers.set(`email:${cleanEmail}`, user);
+      } else {
+        if (prevEmail) memoryUsers.delete(`email:${prevEmail}`);
+        user.email = null;
+      }
+    }
+
     if (updates.phone !== undefined) {
+      const prevPhone = user.phone;
       if (updates.phone && updates.phone.trim()) {
         const phoneValidation = parseAndValidateMobile(updates.phone.trim());
         if (!phoneValidation.isValid) {
@@ -569,15 +635,26 @@ export const authService = {
         }
         const cleanPhone = phoneValidation.normalizedPhone;
         const existingPhones = await this.getUsersByPhone(cleanPhone);
-        const duplicate = existingPhones.find((u) => u.id !== id && (user.role === 'STAFF' || u.role === 'STAFF'));
+        const duplicate = existingPhones.find(
+          (u) =>
+            u.id !== id &&
+            ((user.role === 'STAFF' && u.role === 'STAFF') ||
+              (user.role === 'SUPER_ADMIN' && u.role === 'SUPER_ADMIN'))
+        );
         if (duplicate) {
-          throw new Error(`Mobile phone number '${updates.phone.trim()}' is already registered to another user account.`);
+          throw new Error(`Mobile phone number '${updates.phone.trim()}' is already registered to another account.`);
+        }
+        if (prevPhone && prevPhone !== cleanPhone) {
+          memoryUsers.delete(`phone:${prevPhone}`);
         }
         user.phone = cleanPhone;
+        memoryUsers.set(`phone:${cleanPhone}`, user);
       } else {
+        if (prevPhone) memoryUsers.delete(`phone:${prevPhone}`);
         user.phone = null;
       }
     }
+
     if (updates.role !== undefined) user.role = updates.role;
     if (updates.status !== undefined) user.status = updates.status;
     if (updates.salonId !== undefined) user.salonId = updates.salonId;
@@ -590,9 +667,10 @@ export const authService = {
       const db = getDb();
       await db.query(
         `UPDATE users
-         SET full_name = ?, email = ?, phone = ?, role = ?, status = ?, salon_id = ?, organization_id = ?
+         SET username = ?, full_name = ?, email = ?, phone = ?, role = ?, status = ?, salon_id = ?, organization_id = ?
          WHERE id = ?`,
         [
+          user.username,
           user.fullName,
           user.email,
           user.phone,

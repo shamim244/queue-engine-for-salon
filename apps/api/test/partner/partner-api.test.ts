@@ -1,13 +1,19 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { Elysia } from 'elysia';
-import { partnerRoutes, adminPartnerRoutes } from '../../src/routes/partner.routes';
+import { partnerRoutes, adminPartnerRoutes, issuePartnerSessionToken } from '../../src/routes/partner.routes';
 import { partnerRepo } from '../../src/db/repositories/partner.repo';
+import { authService } from '../../src/auth/auth-service';
 
 const app = new Elysia().use(partnerRoutes).use(adminPartnerRoutes);
 
 describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
+  let adminHeaders: Record<string, string> = {};
+
   beforeEach(async () => {
     await partnerRepo.resetForTesting();
+    await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
   });
 
   it('should apply, verify, login, and fetch profile', async () => {
@@ -47,7 +53,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const approveRes = await app.handle(
       new Request(`http://localhost/api/v1/admin/partners/${partnerId}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'ACTIVE' }),
       })
     );
@@ -75,19 +81,15 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     expect(verifyData.valid).toBe(true);
     expect(verifyData.partner.fullName).toBe('Mohit Bansal');
 
-    // 6. Fetch /me Profile with x-partner-id
-    const meRes = await app.handle(
+    // 6. Reject raw spoofed x-partner-id without signed Bearer token (401)
+    const meSpoofRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me', {
         headers: { 'x-partner-id': partnerId },
       })
     );
-    expect(meRes.status).toBe(200);
-    const meData = await meRes.json();
-    expect(meData.success).toBe(true);
-    expect(meData.partner.id).toBe(partnerId);
-    expect(meData.wallet.availableBalance).toBe(0);
+    expect(meSpoofRes.status).toBe(401);
 
-    // 7. Fetch /me Profile strictly using Bearer Token (no x-partner-id)
+    // 7. Fetch /me Profile strictly using signed Bearer Token
     const meBearerRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me', {
         headers: { Authorization: `Bearer ${loginData.token}` },
@@ -98,6 +100,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     expect(meBearerData.success).toBe(true);
     expect(meBearerData.partner.id).toBe(partnerId);
     expect(meBearerData.partner.fullName).toBe('Mohit Bansal');
+    expect(meBearerData.wallet.availableBalance).toBe(0);
   });
 
   it('should support assisted onboarding and wallet withdrawal workflow', async () => {
@@ -117,6 +120,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
       commissionPercent: 15.0,
       bountyAmount: 500.0,
     });
+    const partnerHeaders = { Authorization: `Bearer ${issuePartnerSessionToken(partner.id)}` };
 
     // 2. Assisted Onboarding
     const onboardRes = await app.handle(
@@ -124,7 +128,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-partner-id': partner.id,
+          ...partnerHeaders,
         },
         body: JSON.stringify({
           salonName: 'Royal Bhopal Gents Salon',
@@ -141,7 +145,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     // 3. Check referred salons API
     const salonsRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me/salons', {
-        headers: { 'x-partner-id': partner.id },
+        headers: partnerHeaders,
       })
     );
     expect(salonsRes.status).toBe(200);
@@ -168,7 +172,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-partner-id': partner.id,
+          ...partnerHeaders,
         },
         body: JSON.stringify({
           amount: 600,
@@ -185,7 +189,9 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
 
     // 6. Admin lists payouts
     const adminPayoutsRes = await app.handle(
-      new Request('http://localhost/api/v1/admin/partners/payouts')
+      new Request('http://localhost/api/v1/admin/partners/payouts', {
+        headers: adminHeaders,
+      })
     );
     expect(adminPayoutsRes.status).toBe(200);
     const adminPayoutsData = await adminPayoutsRes.json();
@@ -195,7 +201,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const settleRes = await app.handle(
       new Request(`http://localhost/api/v1/admin/partners/payouts/${payoutId}/settle`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           utrReference: 'BHOPAL-UTR-112233',
           adminNotes: 'Direct UPI Settled',
@@ -210,7 +216,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     // 8. Partner Ledger Endpoint
     const ledgerRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me/ledger', {
-        headers: { 'x-partner-id': partner.id },
+        headers: partnerHeaders,
       })
     );
     expect(ledgerRes.status).toBe(200);
@@ -315,12 +321,13 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     }
 
     // 6. Update Payout Methods profile (PUT /api/v1/partners/me/payout-methods)
+    const partnerHeaders = { Authorization: `Bearer ${issuePartnerSessionToken(partnerId)}` };
     const updateBankRes = await app.handle(
       new Request('http://localhost/api/v1/partners/me/payout-methods', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'x-partner-id': partnerId,
+          ...partnerHeaders,
         },
         body: JSON.stringify({
           payoutUpiId: 'ananya@okaxis',
@@ -343,7 +350,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'x-partner-id': partnerId,
+          ...partnerHeaders,
         },
         body: JSON.stringify({
           payoutBankIfsc: '123_INVALID',
@@ -359,7 +366,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-partner-id': partnerId,
+          ...partnerHeaders,
         },
         body: JSON.stringify({
           amount: 1000,
@@ -402,7 +409,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     await app.handle(
       new Request(`http://localhost/api/v1/admin/partners/${partnerId}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'ACTIVE' }),
       })
     );
@@ -428,7 +435,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const adminSetPwdRes = await app.handle(
       new Request(`http://localhost/api/v1/admin/partners/${partnerId}/password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           password: 'AdminGeneratedPwd#999',
         }),
@@ -467,7 +474,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     expect(newLoginData.success).toBe(true);
 
     // 7. Verify /admin/partners lists partners with hasPassword and without passwordHash
-    const listRes = await app.handle(new Request('http://localhost/api/v1/admin/partners'));
+    const listRes = await app.handle(new Request('http://localhost/api/v1/admin/partners', { headers: adminHeaders }));
     expect(listRes.status).toBe(200);
     const listData = await listRes.json();
     const found = listData.partners.find((p: any) => p.id === partnerId);
@@ -477,7 +484,9 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
 
   it('should support Admin Program Settings, Marketing CMS, and Attribution management', async () => {
     // 1. Program Settings GET & PUT
-    const getSettingsRes = await app.handle(new Request('http://localhost/api/v1/admin/partners/settings'));
+    const getSettingsRes = await app.handle(
+      new Request('http://localhost/api/v1/admin/partners/settings', { headers: adminHeaders })
+    );
     expect(getSettingsRes.status).toBe(200);
     const settingsData = await getSettingsRes.json();
     expect(settingsData.success).toBe(true);
@@ -486,7 +495,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const updateSettingsRes = await app.handle(
       new Request('http://localhost/api/v1/admin/partners/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           defaultReferralDiscountPercent: 15,
           minPayoutThreshold: 1000,
@@ -501,7 +510,9 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     expect(updatedSettingsData.settings.minPayoutThreshold).toBe(1000);
 
     // 2. Marketing Content CMS GET & PUT
-    const getMktRes = await app.handle(new Request('http://localhost/api/v1/admin/partners/marketing-content'));
+    const getMktRes = await app.handle(
+      new Request('http://localhost/api/v1/admin/partners/marketing-content', { headers: adminHeaders })
+    );
     expect(getMktRes.status).toBe(200);
     const mktData = await getMktRes.json();
     expect(mktData.success).toBe(true);
@@ -510,7 +521,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const updateMktRes = await app.handle(
       new Request('http://localhost/api/v1/admin/partners/marketing-content', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           posterHeadline: 'Next-Gen Salon Queue',
         }),
@@ -541,7 +552,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const manualAttrRes = await app.handle(
       new Request('http://localhost/api/v1/admin/partners/attributions/manual', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           salonId: 'salon-delhi-01',
           partnerId: p1.id,
@@ -555,7 +566,9 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const attrId = manualAttrData.attribution.id;
 
     // List Attributions
-    const listAttrRes = await app.handle(new Request('http://localhost/api/v1/admin/partners/attributions'));
+    const listAttrRes = await app.handle(
+      new Request('http://localhost/api/v1/admin/partners/attributions', { headers: adminHeaders })
+    );
     expect(listAttrRes.status).toBe(200);
     const listAttrData = await listAttrRes.json();
     expect(listAttrData.attributions.length).toBeGreaterThanOrEqual(1);
@@ -564,7 +577,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const reassignRes = await app.handle(
       new Request(`http://localhost/api/v1/admin/partners/attributions/${attrId}/reassign`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           newPartnerId: p2.id,
         }),

@@ -8,8 +8,26 @@ import { compressionManager } from '../engine/compression-manager';
 import { phoneValidator } from '../security/phone-validator';
 import { resolvePartner } from './partner.routes';
 import { cacheService } from '../cache/cache.service';
+import { requireAuthRole, extractSessionToken } from '../security/route-auth';
+import { rateLimiter } from '../security/rate-limiter';
 
 export const adminRoutes = new Elysia({ prefix: '/api/admin' })
+  .onBeforeHandle(async ({ request, headers, cookie, set }) => {
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    if (pathname === '/api/admin/onboard' && request.method === 'POST') {
+      if (process.env.NODE_ENV !== 'test') {
+        const clientIp = rateLimiter.getClientIp(headers as any) || '127.0.0.1';
+        const limit = rateLimiter.checkLimit(`onboard:${clientIp}`, 20, 900);
+        if (!limit.allowed) {
+          set.status = 429;
+          return { success: false, message: 'Too many onboarding requests. Please try again later.' };
+        }
+      }
+      return;
+    }
+    const auth = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!auth.ok) return auth.body;
+  })
   // 1. System Telemetry & Health Statistics
   .get('/stats', async () => {
     return await repository.getAdminStats();
@@ -214,8 +232,9 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
 
         const result = await repository.onboardSalon(body as any);
 
-        // If onboarded via active partner session or headers, update attribution source to ASSISTED_ONBOARDING
-        if (result?.salon?.id && (headers?.['x-partner-id'] || (headers?.['authorization'] || '').includes('part_sess_') || resolvedPartner)) {
+        // If onboarded via verified partner session token, update attribution source to ASSISTED_ONBOARDING
+        const verifiedPartner = resolvedPartner || (await resolvePartner(headers as Record<string, string | undefined>));
+        if (result?.salon?.id && verifiedPartner) {
           try {
             const { partnerRepo } = await import('../db/repositories/partner.repo');
             const attr = await partnerRepo.getAttributionBySalonId(result.salon.id);
@@ -349,7 +368,7 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
   .get('/users', async ({ query }) => {
     const q = query as { role?: string; salonId?: string; search?: string };
     const users = await authService.listAllUsers(q);
-    return { success: true, users };
+    return { success: true, users: users.map((u) => authService.sanitizeUser(u)) };
   })
 
   // 9. Super Admin Create User (POST /api/admin/users)
@@ -386,7 +405,7 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
           'SECURITY'
         );
 
-        return { success: true, user };
+        return { success: true, user: authService.sanitizeUser(user) };
       } catch (err: any) {
         set.status = 400;
         return { success: false, message: err.message };
@@ -422,7 +441,7 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
           `Updated profile/status for user ID '${params.id}'`,
           'SECURITY'
         );
-        return { success: true, user: updated };
+        return { success: true, user: authService.sanitizeUser(updated) };
       } catch (err: any) {
         set.status = 400;
         return { success: false, message: err.message };
@@ -430,12 +449,135 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
     },
     {
       body: t.Object({
+        username: t.Optional(t.String()),
         fullName: t.Optional(t.String()),
         email: t.Optional(t.String()),
         phone: t.Optional(t.String()),
         role: t.Optional(t.Union([t.Literal('SUPER_ADMIN'), t.Literal('SALON_OWNER'), t.Literal('STAFF')])),
         status: t.Optional(t.Union([t.Literal('ACTIVE'), t.Literal('SUSPENDED'), t.Literal('INACTIVE')])),
         salonId: t.Optional(t.String()),
+      }),
+    }
+  )
+
+  // 10b. Authenticated Super Admin Self-Profile Management (GET /api/admin/profile)
+  .get('/profile', async ({ headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!guard.ok) return guard.body;
+    return {
+      success: true,
+      profile: authService.sanitizeUser(guard.user.user),
+    };
+  })
+
+  // 10c. Update Authenticated Super Admin Basic Info & Contact Credentials (PATCH /api/admin/profile)
+  .patch(
+    '/profile',
+    async ({ headers, cookie, body, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+      if (!guard.ok) return guard.body;
+
+      try {
+        const b = body as {
+          fullName?: string;
+          username?: string;
+          email?: string;
+          phone?: string;
+        };
+
+        const updated = await authService.updateUser(guard.user.id, {
+          fullName: b.fullName,
+          username: b.username,
+          email: b.email,
+          phone: b.phone,
+        });
+
+        if (!updated) {
+          set.status = 404;
+          return { success: false, message: 'Admin account not found' };
+        }
+
+        repository.addAuditLog(
+          'ADMIN_PROFILE_UPDATED',
+          updated.username,
+          `Super Admin '${updated.username}' updated personal profile/contact credentials`,
+          'SECURITY'
+        );
+
+        return {
+          success: true,
+          profile: authService.sanitizeUser(updated),
+          message: 'Admin profile updated successfully!',
+        };
+      } catch (err: any) {
+        set.status = 400;
+        return { success: false, message: err.message || 'Failed to update admin profile.' };
+      }
+    },
+    {
+      body: t.Object({
+        fullName: t.Optional(t.String({ maxLength: 150 })),
+        username: t.Optional(t.String({ maxLength: 50 })),
+        email: t.Optional(t.String({ maxLength: 120 })),
+        phone: t.Optional(t.String({ maxLength: 30 })),
+      }),
+    }
+  )
+
+  // 10d. Change Authenticated Super Admin Password (POST /api/admin/profile/password)
+  .post(
+    '/profile/password',
+    async ({ headers, cookie, body, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+      if (!guard.ok) return guard.body;
+
+      try {
+        const { currentPassword, newPassword } = body as {
+          currentPassword: string;
+          newPassword: string;
+        };
+
+        if (!currentPassword) {
+          set.status = 400;
+          return { success: false, message: 'Current password is required.' };
+        }
+
+        const isMatch = await authService.verifyPassword(currentPassword, guard.user.passwordHash);
+        if (!isMatch) {
+          set.status = 400;
+          return { success: false, message: 'Current password is incorrect.' };
+        }
+
+        if (!newPassword || newPassword.trim().length < 8) {
+          set.status = 400;
+          return { success: false, message: 'New password must be at least 8 characters long.' };
+        }
+
+        await authService.updatePassword(guard.user.id, newPassword.trim());
+
+        const currentToken = extractSessionToken(headers as any, cookie as any);
+        await authService.revokeAllOtherSessions(guard.user.id, currentToken);
+
+        repository.addAuditLog(
+          'ADMIN_PASSWORD_UPDATED',
+          guard.user.username,
+          `Super Admin '${guard.user.username}' rotated login password`,
+          'SECURITY'
+        );
+
+        return {
+          success: true,
+          message: 'Password updated successfully! All other active sessions have been signed out.',
+        };
+      } catch (err: any) {
+        set.status = 400;
+        return { success: false, message: err.message || 'Failed to update password.' };
+      }
+    },
+    {
+      body: t.Object({
+        currentPassword: t.String(),
+        newPassword: t.String(),
       }),
     }
   )

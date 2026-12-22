@@ -6,6 +6,10 @@ let pool: mysql.Pool | null = null;
 export let isMySqlConnected = false;
 
 export async function initDatabase(options: { skipAutoMigrate?: boolean } = {}): Promise<boolean> {
+  if (process.env.NODE_ENV === 'test' && process.env.ALLOW_LIVE_DB_IN_TESTS !== 'true') {
+    isMySqlConnected = false;
+    return false;
+  }
   try {
     // 1. Initial connection to verify server & create database
     try {

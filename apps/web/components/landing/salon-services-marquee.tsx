@@ -15,8 +15,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "25 mins",
       stylist: "Rahul V.",
       tag: "Top Walk-In Choice",
-      image: "https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=600&q=80",
-      alt: "Barber performing classic fade haircut with precision clippers",
+      image: "/landing/barber_station_mirror_touchpad.jpg",
+      alt: "Barber station mirror touchpad ready for classic fade haircut",
     },
     {
       name: "Beard Sculpting & Razor Finish",
@@ -25,8 +25,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "15 mins",
       stylist: "Ramesh Kumar",
       tag: "Express Service",
-      image: "https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=600&q=80",
-      alt: "Hot towel straight razor beard sculpting in vintage barber chair",
+      image: "/landing/barber_chair.jpg",
+      alt: "Vintage emerald leather barber chair for straight razor beard sculpting",
     },
     {
       name: "Classic Fade & Beard Sculpt Combo",
@@ -35,8 +35,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "35 mins",
       stylist: "Ramesh Kumar",
       tag: "Best Value",
-      image: "https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=600&q=80",
-      alt: "Full haircut and beard trim styling station with illuminated vanity mirror",
+      image: "/landing/hero_salon_station_2_5d.jpg",
+      alt: "2.5D salon cutting station with illuminated mirror and live bill tablet",
     },
     {
       name: "De-Tan Facial + Charcoal Scrub",
@@ -45,8 +45,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "40 mins",
       stylist: "Suresh P.",
       tag: "High Margin",
-      image: "https://images.unsplash.com/photo-1512290900672-1f4190885e3d?auto=format&fit=crop&w=600&q=80",
-      alt: "Salon revitalizing facial mask and skin treatment",
+      image: "/landing/salon_lounge_departure_tv.jpg",
+      alt: "Luxury grooming lounge with serene relaxation seating",
     },
     {
       name: "Keratin Hair Spa Treatment",
@@ -55,8 +55,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "60 mins",
       stylist: "Pooja Rao",
       tag: "Luxury Salon",
-      image: "https://images.unsplash.com/photo-1560066984-138dadb4c035?auto=format&fit=crop&w=600&q=80",
-      alt: "Deep conditioning keratin hair spa and wash basin",
+      image: "/landing/salon_counter_upi_stand.jpg",
+      alt: "Salon studio counter with backlit apothecary bottles and QR stand",
     },
     {
       name: "Head Massage & De-Tan Facial",
@@ -65,8 +65,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "45 mins",
       stylist: "Deepak V.",
       tag: "Weekend Favorite",
-      image: "https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=600&q=80",
-      alt: "Aromatic herbal oil head massage and wellness session",
+      image: "/landing/salon_busy_weekend_bench.jpg",
+      alt: "Happy walk-in client relaxing with chai before wellness appointment",
     },
     {
       name: "Bride / Groom Royal Wedding Package",
@@ -75,8 +75,8 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
       duration: "90 mins",
       stylist: "Master Stylist",
       tag: "Full Studio VIP",
-      image: "https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=600&q=80",
-      alt: "Luxury royal grooming package with master barber styling",
+      image: "/landing/salon_operational_pipeline_isometric.jpg",
+      alt: "Full-floor luxury salon architecture synced for VIP appointments",
     },
   ];
 
@@ -108,7 +108,7 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
   ];
 
   return (
-    <section className="py-24 bg-[#0a0f0d] border-y border-slate-800/80 relative overflow-hidden">
+    <section id="services" className="py-24 bg-[#0a0f0d]/70 backdrop-blur-[1px] border-y border-slate-800/80 relative overflow-hidden">
       {/* Warm Ambient Salon Halos */}
       <div className="absolute top-1/2 left-1/3 -translate-y-1/2 w-[650px] h-[350px] bg-gradient-to-r from-amber-600/10 via-emerald-600/15 to-transparent blur-[140px] pointer-events-none rounded-full" />
       <div className="absolute top-10 right-10 w-[300px] h-[300px] bg-amber-500/5 blur-[120px] pointer-events-none rounded-full" />

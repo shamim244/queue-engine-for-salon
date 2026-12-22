@@ -94,6 +94,10 @@ export class InMemoryCacheAdapter implements CacheAdapter {
     this.store.clear();
   }
 
+  clearSync(): void {
+    this.store.clear();
+  }
+
   get size(): number {
     return this.store.size;
   }
@@ -257,8 +261,10 @@ export class CentralizedCacheManager {
 
   constructor() {
     this.inMemoryFallback = new InMemoryCacheAdapter();
-    // Default distributed adapter: Redis
-    this.registerAdapter(new RedisCacheAdapter());
+    // Skip connecting live Redis inside unit tests to prevent cross-file cache pollution/races
+    if (process.env.NODE_ENV !== 'test') {
+      this.registerAdapter(new RedisCacheAdapter());
+    }
   }
 
   /**
@@ -320,6 +326,10 @@ export class CentralizedCacheManager {
         await adapter.delPattern(pattern).catch(() => {});
       }
     }
+  }
+
+  clearSync(): void {
+    this.inMemoryFallback.clearSync();
   }
 
   async clear(): Promise<void> {

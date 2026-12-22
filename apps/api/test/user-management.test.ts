@@ -8,10 +8,13 @@ describe('User Management & Staff Authentication API', () => {
   let createdUserId = '';
   let createdStaffUserId = '';
   let testSalonId = 'salon-rural-01';
+  let adminHeaders: Record<string, string> = {};
 
   beforeAll(async () => {
     seedDemoData();
     await authService.seedDefaultUsers();
+    const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+    adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
     const testSalon = await repository.createSalon({
       name: 'Modern Barbershop Test',
       slug: 'modern-test-salon',
@@ -24,7 +27,7 @@ describe('User Management & Staff Authentication API', () => {
   describe('Super Admin User Directory API', () => {
     it('GET /api/admin/users should list platform users', async () => {
       const res = await adminRoutes.handle(
-        new Request('http://localhost:3001/api/admin/users')
+        new Request('http://localhost:3001/api/admin/users', { headers: adminHeaders })
       );
       expect(res.status).toBe(200);
       const json: any = await res.json();
@@ -37,7 +40,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await adminRoutes.handle(
         new Request('http://localhost:3001/api/admin/users', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fullName: 'Rajesh Kumar Manager',
             email: 'rajesh@example.com',
@@ -63,7 +66,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await adminRoutes.handle(
         new Request(`http://localhost:3001/api/admin/users/${createdUserId}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fullName: 'Rajesh K. Senior Manager',
             status: 'SUSPENDED',
@@ -82,7 +85,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await adminRoutes.handle(
         new Request(`http://localhost:3001/api/admin/users/${createdUserId}/reset-password`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             newPassword: 'NewSecurePassword@456',
           }),
@@ -103,6 +106,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await adminRoutes.handle(
         new Request(`http://localhost:3001/api/admin/users/${createdUserId}`, {
           method: 'DELETE',
+          headers: adminHeaders,
         })
       );
 
@@ -120,7 +124,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await authRoutes.handle(
         new Request('http://localhost:3001/api/auth/staff/create', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             salonId: testSalonId,
             fullName: 'Vikram Malhotra',
@@ -149,7 +153,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await authRoutes.handle(
         new Request(`http://localhost:3001/api/auth/staff/${createdStaffUserId}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             fullName: 'Vikram Malhotra (Master Stylist)',
             avgDurationMinutes: 35,
@@ -168,7 +172,7 @@ describe('User Management & Staff Authentication API', () => {
       const res = await authRoutes.handle(
         new Request(`http://localhost:3001/api/auth/staff/${createdStaffUserId}/reset-password`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             newPassword: 'BrandNewPassword@321',
           }),
@@ -184,12 +188,181 @@ describe('User Management & Staff Authentication API', () => {
       const res = await authRoutes.handle(
         new Request(`http://localhost:3001/api/auth/staff/${createdStaffUserId}`, {
           method: 'DELETE',
+          headers: adminHeaders,
         })
       );
 
       expect(res.status).toBe(200);
       const json: any = await res.json();
       expect(json.success).toBe(true);
+    });
+  });
+
+  describe('Super Admin Self-Profile & Credentials API', () => {
+    let peerUsername = '';
+    let peerEmail = '';
+
+    it('blocks non-admin roles from accessing /api/admin/profile', async () => {
+      const peerSuffix = Date.now();
+      peerUsername = `nonadmin_${peerSuffix}`;
+      peerEmail = `peer_${peerSuffix}@example.com`;
+      const nonAdminUser = await authService.createUser({
+        username: peerUsername,
+        password: 'Password@123',
+        role: 'SALON_OWNER',
+        fullName: 'Peer Owner',
+        email: peerEmail,
+        phone: '+91 98765 22222',
+        salonId: testSalonId,
+      });
+      const peerAuth = await authService.authenticateUser(nonAdminUser.username, 'Password@123');
+      const peerHeaders = { Authorization: `Bearer ${peerAuth?.session?.token || ''}` };
+
+      const res = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', { headers: peerHeaders })
+      );
+      expect(res.status).toBe(403);
+    });
+
+    it('GET /api/admin/profile returns sanitized super admin details without hashes', async () => {
+      const res = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', { headers: adminHeaders })
+      );
+      expect(res.status).toBe(200);
+      const json: any = await res.json();
+      expect(json.success).toBe(true);
+      expect(json.profile.username).toBe('admin');
+      expect(json.profile.role).toBe('SUPER_ADMIN');
+      expect(json.profile.hasPassword).toBe(true);
+      expect(json.profile.passwordHash).toBeUndefined();
+      expect(json.profile.pinHash).toBeUndefined();
+    });
+
+    it('PATCH /api/admin/profile updates name, username, email, and mobile and reflects in /api/auth/me', async () => {
+      const updatedSuffix = Date.now();
+      const newEmail = `hq-admin-${updatedSuffix}@engineque.com`;
+      const updateRes = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', {
+          method: 'PATCH',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'HQ Super Admin',
+            username: 'superadmin_hq',
+            email: newEmail,
+            phone: '+91 98765 33333',
+          }),
+        })
+      );
+      expect(updateRes.status).toBe(200);
+      const updateJson: any = await updateRes.json();
+      expect(updateJson.success).toBe(true);
+      expect(updateJson.profile.fullName).toBe('HQ Super Admin');
+      expect(updateJson.profile.username).toBe('superadmin_hq');
+      expect(updateJson.profile.email).toBe(newEmail);
+      expect(updateJson.profile.phone).toBe('+919876533333');
+      expect(updateJson.profile.passwordHash).toBeUndefined();
+
+      const meRes = await authRoutes.handle(
+        new Request('http://localhost:3001/api/auth/me', { headers: adminHeaders })
+      );
+      expect(meRes.status).toBe(200);
+      const meJson: any = await meRes.json();
+      expect(meJson.user.fullName).toBe('HQ Super Admin');
+      expect(meJson.user.username).toBe('superadmin_hq');
+      expect(meJson.user.email).toBe(newEmail);
+      expect(meJson.user.hasPassword).toBe(true);
+
+      // Duplicate email & duplicate username conflicts against peer user created earlier
+      const dupEmailRes = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', {
+          method: 'PATCH',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: peerEmail,
+          }),
+        })
+      );
+      expect([400, 409]).toContain(dupEmailRes.status);
+
+      const dupUserRes = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', {
+          method: 'PATCH',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: peerUsername,
+          }),
+        })
+      );
+      expect([400, 409]).toContain(dupUserRes.status);
+    });
+
+    it('POST /api/admin/profile/password verifies current password, updates credentials, and revokes other sessions', async () => {
+      const wrongRes = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile/password', {
+          method: 'POST',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            currentPassword: 'WrongPassword@000',
+            newPassword: 'Admin@Rotated999',
+          }),
+        })
+      );
+      expect(wrongRes.ok).toBe(false);
+
+      const secondAuth = await authService.authenticateUser('superadmin_hq', 'Admin@123');
+      const secondHeaders = { Authorization: `Bearer ${secondAuth?.session?.token || ''}` };
+
+      const changeRes = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile/password', {
+          method: 'POST',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            currentPassword: 'Admin@123',
+            newPassword: 'Admin@Rotated999',
+          }),
+        })
+      );
+      expect(changeRes.status).toBe(200);
+      const changeJson: any = await changeRes.json();
+      expect(changeJson.success).toBe(true);
+
+      // Current session stays active while the second session is revoked
+      const currentCheck = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', { headers: adminHeaders })
+      );
+      expect(currentCheck.status).toBe(200);
+
+      const secondCheck = await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', { headers: secondHeaders })
+      );
+      expect(secondCheck.status).toBe(401);
+
+      const rotatedLogin = await authService.authenticateUser('superadmin_hq', 'Admin@Rotated999');
+      expect(rotatedLogin).not.toBeNull();
+
+      // Restore seeded default credentials for isolation across test suites
+      await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile', {
+          method: 'PATCH',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'Platform Super Admin',
+            username: 'admin',
+            email: 'admin@engineque.com',
+            phone: '',
+          }),
+        })
+      );
+      await adminRoutes.handle(
+        new Request('http://localhost:3001/api/admin/profile/password', {
+          method: 'POST',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            currentPassword: 'Admin@Rotated999',
+            newPassword: 'Admin@123',
+          }),
+        })
+      );
     });
   });
 });

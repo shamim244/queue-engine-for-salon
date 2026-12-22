@@ -9,7 +9,7 @@ import type { SectionProps } from "./types";
 
 export const PricingSection: React.FC<SectionProps> = ({ config }) => {
   return (
-    <section id="pricing" className="py-24 bg-[#0a0f0d] border-t border-slate-800/80 relative overflow-hidden">
+    <section id="pricing" className="py-24 bg-[#0a0f0d]/75 backdrop-blur-[1px] border-t border-slate-800/80 relative overflow-hidden">
       {/* Background Studio Glows */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[900px] h-[450px] bg-gradient-to-r from-amber-600/10 via-emerald-600/15 to-transparent blur-[160px] pointer-events-none rounded-full" />
 
@@ -35,6 +35,8 @@ export const PricingSection: React.FC<SectionProps> = ({ config }) => {
             <img
               src="/landing/barber_chair.jpg"
               alt="Artisan Vintage Emerald Green Hydraulic Barber Chair"
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover object-center group-hover:scale-102 transition-transform duration-700"
             />
             <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/70 to-slate-950/30 pointer-events-none" />

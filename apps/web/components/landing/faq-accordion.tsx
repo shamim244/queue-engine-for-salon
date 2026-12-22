@@ -45,7 +45,7 @@ export const FaqAccordion: React.FC<SectionProps> = ({ config }) => {
   };
 
   return (
-    <section id="faq" className="py-24 bg-[#0a0f0d] relative overflow-hidden">
+    <section id="faq" className="py-24 bg-[#0a0f0d]/70 backdrop-blur-[1px] relative overflow-hidden">
       {/* Background Studio Halos */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[700px] h-[350px] bg-gradient-to-r from-amber-600/10 via-emerald-600/10 to-transparent blur-[150px] pointer-events-none rounded-full" />
 

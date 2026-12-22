@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { PhoneInput, DEFAULT_COUNTRIES } from "@/components/ui/phone-input";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   ArrowLeft,
   ShieldAlert,
@@ -83,6 +84,7 @@ function EditStaffContent() {
   const [processingLeave, setProcessingLeave] = useState(false);
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [deletingUser, setDeletingUser] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"revoke" | "delete" | null>(null);
 
   const parsePhoneInput = (raw: string) => {
     if (!raw) return { code: "+91", national: "" };
@@ -341,40 +343,42 @@ function EditStaffContent() {
   };
 
   // Handle Session Kill-Switch
-  const handleKillSwitch = async () => {
-    const confirmRevoke = window.confirm(
-      `Revoke all active mirror and mobile sessions for ${user?.fullName || user?.username}? The staff member will be logged out instantly.`
-    );
-    if (!confirmRevoke) return;
-
-    setRevokingSessions(true);
-    setServerError(null);
-    setSuccessMessage(null);
-    try {
-      await api.auth.revokeAll(userId);
-      setSuccessMessage("Emergency Kill-Switch triggered: All active sessions, tokens, and mirror devices invalidated!");
-    } catch (err: any) {
-      setServerError(err.message || "Failed to trigger emergency kill-switch");
-    } finally {
-      setRevokingSessions(false);
-    }
+  const handleKillSwitch = () => {
+    setConfirmAction("revoke");
   };
 
   // Handle Delete / Remove Staff
-  const handleDeleteStaff = async () => {
-    const confirmDelete = window.confirm(
-      `Permanently remove ${user?.fullName || user?.username}? This action cannot be undone.`
-    );
-    if (!confirmDelete) return;
+  const handleDeleteStaff = () => {
+    setConfirmAction("delete");
+  };
 
-    setDeletingUser(true);
-    setServerError(null);
-    try {
-      await api.auth.deleteStaff(userId);
-      router.push(`/owner/staff?salon=${currentSlug}&deleted=${encodeURIComponent(user?.fullName || user?.username || "Staff")}`);
-    } catch (err: any) {
-      setServerError(err.message || "Failed to remove staff member");
-      setDeletingUser(false);
+  const executeStaffSecurityAction = async () => {
+    if (confirmAction === "revoke") {
+      setRevokingSessions(true);
+      setServerError(null);
+      setSuccessMessage(null);
+      try {
+        await api.auth.revokeAll(userId);
+        setSuccessMessage("Emergency Kill-Switch triggered: All active sessions, tokens, and mirror devices invalidated!");
+        setConfirmAction(null);
+      } catch (err: any) {
+        setServerError(err.message || "Failed to trigger emergency kill-switch");
+      } finally {
+        setRevokingSessions(false);
+      }
+      return;
+    }
+
+    if (confirmAction === "delete") {
+      setDeletingUser(true);
+      setServerError(null);
+      try {
+        await api.auth.deleteStaff(userId);
+        router.push(`/owner/staff?salon=${currentSlug}&deleted=${encodeURIComponent(user?.fullName || user?.username || "Staff")}`);
+      } catch (err: any) {
+        setServerError(err.message || "Failed to remove staff member");
+        setDeletingUser(false);
+      }
     }
   };
 
@@ -958,6 +962,21 @@ function EditStaffContent() {
           </div>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => !open && setConfirmAction(null)}
+        title={confirmAction === "revoke" ? "Revoke All Staff Sessions" : "Permanently Remove Staff Member"}
+        description={
+          confirmAction === "revoke"
+            ? `Revoke all active mirror and mobile sessions for ${user?.fullName || user?.username}? The staff member will be logged out instantly.`
+            : `Permanently remove ${user?.fullName || user?.username}? This action cannot be undone.`
+        }
+        confirmLabel={confirmAction === "revoke" ? "Revoke Sessions" : "Remove Team Member"}
+        variant={confirmAction === "revoke" ? "warning" : "danger"}
+        loading={revokingSessions || deletingUser}
+        onConfirm={executeStaffSecurityAction}
+      />
     </div>
   );
 }
