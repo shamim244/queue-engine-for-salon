@@ -17,6 +17,7 @@ export const DEFAULT_COUNTRIES: SupportedCountry[] = [
   { code: "+971", name: "UAE", flag: "🇦🇪" },
   { code: "+65", name: "Singapore", flag: "🇸🇬" },
   { code: "+61", name: "Australia", flag: "🇦🇺" },
+  { code: "+966", name: "Saudi Arabia", flag: "🇸🇦" },
 ];
 
 export interface PhoneInputProps {
@@ -47,21 +48,24 @@ export function parsePhoneWithCountryCode(
 
   const sortedCountries = [...countries].sort((a, b) => b.code.length - a.code.length);
   if (trimmed.startsWith("+")) {
+    const allDigits = trimmed.slice(1).replace(/\D/g, "");
     for (const c of sortedCountries) {
-      if (trimmed.startsWith(c.code)) {
-        let national = trimmed.slice(c.code.length).replace(/\D/g, "");
+      const codeDigits = c.code.replace(/\D/g, "");
+      if (trimmed.startsWith(c.code) || (codeDigits && allDigits.startsWith(codeDigits))) {
+        let national = trimmed.startsWith(c.code)
+          ? trimmed.slice(c.code.length).replace(/\D/g, "")
+          : allDigits.slice(codeDigits.length);
         if (national.length === 11 && national.startsWith("0")) {
           national = national.slice(1);
         }
         return { countryCode: c.code, nationalNumber: national.slice(0, 10) };
       }
     }
-    const stripped = trimmed.slice(1).replace(/\D/g, "");
     const defaultDigits = defaultCountryCode.replace(/\D/g, "");
-    if (defaultDigits && stripped.length === 10 + defaultDigits.length && stripped.startsWith(defaultDigits)) {
-      return { countryCode: defaultCountryCode, nationalNumber: stripped.slice(defaultDigits.length, defaultDigits.length + 10) };
+    if (defaultDigits && allDigits.length === 10 + defaultDigits.length && allDigits.startsWith(defaultDigits)) {
+      return { countryCode: defaultCountryCode, nationalNumber: allDigits.slice(defaultDigits.length, defaultDigits.length + 10) };
     }
-    return { countryCode: defaultCountryCode, nationalNumber: stripped.slice(0, 10) };
+    return { countryCode: defaultCountryCode, nationalNumber: allDigits.slice(0, 10) };
   }
 
   let digits = trimmed.replace(/\D/g, "");
@@ -96,6 +100,45 @@ export function extractNationalDigits(
     digits = digits.slice(1);
   }
   return digits.slice(0, 10);
+}
+
+export function applyPastedPhoneInput(params: {
+  currentValue: string;
+  pastedText: string;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
+  countryCode?: string;
+  countries?: SupportedCountry[];
+}): { countryCode: string; nationalNumber: string; matchedCountryCode: boolean } {
+  const {
+    currentValue,
+    pastedText,
+    selectionStart,
+    selectionEnd,
+    countryCode = "+91",
+    countries = DEFAULT_COUNTRIES,
+  } = params;
+  const trimmedPaste = (pastedText || "").trim();
+  const pastedDigits = trimmedPaste.replace(/\D/g, "");
+
+  if (trimmedPaste.startsWith("+") || pastedDigits.length >= 10) {
+    const parsed = parsePhoneWithCountryCode(trimmedPaste, countries, countryCode);
+    return {
+      countryCode: parsed.countryCode,
+      nationalNumber: parsed.nationalNumber,
+      matchedCountryCode: trimmedPaste.startsWith("+") && trimmedPaste.replace(/\s+/g, "").startsWith(parsed.countryCode),
+    };
+  }
+
+  const base = currentValue || "";
+  const start = typeof selectionStart === "number" ? selectionStart : base.length;
+  const end = typeof selectionEnd === "number" ? selectionEnd : start;
+  const spliced = base.slice(0, start) + pastedText + base.slice(end);
+  return {
+    countryCode,
+    nationalNumber: extractNationalDigits(spliced, countryCode, countries),
+    matchedCountryCode: false,
+  };
 }
 
 export const PhoneInput = React.forwardRef<HTMLInputElement, PhoneInputProps>(
@@ -134,6 +177,26 @@ export const PhoneInput = React.forwardRef<HTMLInputElement, PhoneInputProps>(
         return;
       }
       onChange(extractNationalDigits(raw, countryCode, countries));
+    };
+
+    const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+      const pastedText = e.clipboardData?.getData("text");
+      if (!pastedText) return;
+      // Intercept paste before browser maxLength={10} truncates E.164/country-prefixed strings
+      e.preventDefault();
+      const target = e.currentTarget;
+      const result = applyPastedPhoneInput({
+        currentValue: cleanDigits,
+        pastedText,
+        selectionStart: target.selectionStart,
+        selectionEnd: target.selectionEnd,
+        countryCode,
+        countries,
+      });
+      if (onCountryCodeChange && result.matchedCountryCode && result.countryCode !== countryCode) {
+        onCountryCodeChange(result.countryCode);
+      }
+      onChange(result.nationalNumber);
     };
 
     return (
@@ -184,6 +247,7 @@ export const PhoneInput = React.forwardRef<HTMLInputElement, PhoneInputProps>(
               placeholder={placeholder}
               value={cleanDigits}
               onChange={handleInputChange}
+              onPaste={handlePaste}
               disabled={disabled}
               required={required}
               suppressHydrationWarning

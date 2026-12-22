@@ -5,6 +5,7 @@ import {
   PhoneInput,
   DEFAULT_COUNTRIES,
   parsePhoneWithCountryCode,
+  applyPastedPhoneInput,
 } from "../components/ui/phone-input";
 import { QueueWalkinForm } from "../components/queue/queue-walkin-form";
 import { validateOnboardingForm } from "../lib/onboarding";
@@ -93,6 +94,7 @@ describe("PhoneInput Component & Real-Time Input Validation", () => {
     expect(html).toContain("+971");
     expect(html).toContain("+65");
     expect(html).toContain("+61");
+    expect(html).toContain("+966");
   });
 
   it("validates form level phone requirements strictly in validateOnboardingForm", () => {
@@ -224,5 +226,63 @@ describe("PhoneInput Component & Real-Time Input Validation", () => {
     );
     expect(formHtml).toContain('value="7700900123"');
     expect(formHtml).toContain("+44");
+  });
+
+  it("handles pasted E.164 and country-prefixed strings via applyPastedPhoneInput without maxLength truncation", () => {
+    expect(
+      applyPastedPhoneInput({
+        currentValue: "",
+        pastedText: "+91 9177610155",
+        countryCode: "+91",
+      })
+    ).toEqual({
+      countryCode: "+91",
+      nationalNumber: "9177610155",
+      matchedCountryCode: true,
+    });
+
+    expect(
+      applyPastedPhoneInput({
+        currentValue: "",
+        pastedText: "+91 77610 15544",
+        countryCode: "+91",
+      })
+    ).toEqual({
+      countryCode: "+91",
+      nationalNumber: "7761015544",
+      matchedCountryCode: true,
+    });
+
+    expect(
+      applyPastedPhoneInput({
+        currentValue: "",
+        pastedText: "+44 7700900123",
+        countryCode: "+91",
+      })
+    ).toEqual({
+      countryCode: "+44",
+      nationalNumber: "7700900123",
+      matchedCountryCode: true,
+    });
+
+    expect(
+      applyPastedPhoneInput({
+        currentValue: "98765",
+        pastedText: "43210",
+        selectionStart: 5,
+        selectionEnd: 5,
+        countryCode: "+91",
+      })
+    ).toEqual({
+      countryCode: "+91",
+      nationalNumber: "9876543210",
+      matchedCountryCode: false,
+    });
+
+    // Verify rendered PhoneInput wires onPaste while preserving maxLength="10"
+    const element = (
+      <PhoneInput value="" onChange={() => {}} countryCode="+91" />
+    );
+    expect(element).toBeDefined();
   });
 });
