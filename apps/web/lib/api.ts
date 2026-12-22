@@ -113,6 +113,33 @@ export interface Service {
   icon?: string;
 }
 
+export interface SalonExpiryPolicy {
+  autoExpireEnabled: boolean;
+  closingTime: string;
+  timezone: string;
+  source: "PLATFORM_DEFAULT" | "SALON_OVERRIDE";
+  isNightShiftCutoff: boolean;
+}
+
+export interface SalonExpiryPolicyResponse {
+  success: boolean;
+  effectivePolicy?: SalonExpiryPolicy;
+  effectiveExpiryPolicy?: SalonExpiryPolicy;
+  platformDefaults?: {
+    autoExpireEnabled: boolean;
+    closingTime: string;
+    timezone: string;
+  };
+  salonOverride?: {
+    expiryOverrideEnabled: boolean;
+    timezone?: string | null;
+    closingTime?: string | null;
+    autoExpireEnabled?: boolean | null;
+  };
+  salon?: Salon;
+  updatedActiveTicketsCount?: number;
+}
+
 export interface Salon {
   id: string;
   organizationId?: string | null;
@@ -123,6 +150,11 @@ export interface Salon {
   operatingMode?: string;
   currency: string;
   countryCode: string;
+  expiryOverrideEnabled?: boolean;
+  timezone?: string;
+  closingTime?: string;
+  autoExpireEnabled?: boolean;
+  effectiveExpiryPolicy?: SalonExpiryPolicy;
   upiPaymentId?: string;
   tagline?: string;
   about?: string;
@@ -477,6 +509,7 @@ export interface Ticket {
   doNotExpireReason?: string | null;
   carryOverCount?: number;
   salonDate?: string | null;
+  salonTimezone?: string | null;
   appointmentId?: string | null;
   isMine?: boolean;
   totalPrice?: number;
@@ -548,6 +581,8 @@ export interface PlatformSettings {
     watchdogTimeoutSeconds: number;
     autoSummonThresholdSeconds: number;
     ticketRetentionHours: number;
+    defaultQueueAutoExpireEnabled?: boolean;
+    defaultClosingTime?: string;
   };
   gateway: {
     provider: string;
@@ -1225,6 +1260,23 @@ export const api = {
           body: JSON.stringify(data),
         }
       ),
+
+    getExpiryPolicy: (salonId: string) =>
+      request<SalonExpiryPolicyResponse>(`/api/salons/${salonId}/expiry-policy`),
+
+    updateExpiryPolicy: (
+      salonId: string,
+      data: {
+        expiryOverrideEnabled: boolean;
+        timezone?: string;
+        closingTime?: string;
+        autoExpireEnabled?: boolean;
+      }
+    ) =>
+      request<SalonExpiryPolicyResponse>(`/api/salons/${salonId}/expiry-policy`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+      }),
   },
 
   queue: {

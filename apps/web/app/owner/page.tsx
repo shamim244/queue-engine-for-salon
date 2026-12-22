@@ -29,6 +29,10 @@ import {
   CheckoutModal,
   CancelTicketModal,
 } from "@/components/owner/dashboard";
+import {
+  formatCompactExpiryPill,
+  resolveFallbackEffectivePolicy,
+} from "@/components/queue/expiry-policy-helpers";
 
 function OwnerDashboardContent() {
   const searchParams = useSearchParams();
@@ -189,6 +193,10 @@ function OwnerDashboardContent() {
   const waitingTickets = activeTickets.filter((t) => t.status === "WAITING" || t.status === "SOFT_BUMPED");
   const inServiceTickets = activeTickets.filter((t) => t.status === "IN_CHAIR" || t.status === "IN_SERVICE");
   const summonedTickets = activeTickets.filter((t) => t.status === "SUMMONED" || t.status === "CALLED");
+  const activeSalon = currentSalon || salon;
+  const effectivePolicy = resolveFallbackEffectivePolicy(activeSalon);
+  const expiryPillLabel = formatCompactExpiryPill(effectivePolicy);
+  const expiryTargetSlug = activeSalon?.slug || currentSlug;
 
   return (
     <div className="space-y-8 animate-in fade-in duration-300">
@@ -296,6 +304,22 @@ function OwnerDashboardContent() {
           <p className="text-slate-400 text-sm mt-1">
             Real-time reception desk operations, chair assignments, and live queue controls.
           </p>
+          <div className="mt-2.5">
+            <Link
+              href={`/owner/storefront?salon=${encodeURIComponent(expiryTargetSlug)}#queue-expiry`}
+              className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-full border text-xs font-semibold transition-colors ${
+                effectivePolicy.isNightShiftCutoff
+                  ? "bg-indigo-500/15 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/25"
+                  : effectivePolicy.source === "SALON_OVERRIDE"
+                  ? "bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+                  : "bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white"
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+              <span>{expiryPillLabel}</span>
+              <ArrowRight className="h-3 w-3 opacity-75" />
+            </Link>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -354,6 +378,7 @@ function OwnerDashboardContent() {
             activeTickets={activeTickets}
             loading={loading}
             actionLoadingId={actionLoadingId}
+            salonTimezone={effectivePolicy.timezone}
             onRefresh={refreshData}
             onOpenCheckout={(t) => setCheckoutTicket(t)}
             onOpenSeatModal={(t) => setSeatTicket(t)}

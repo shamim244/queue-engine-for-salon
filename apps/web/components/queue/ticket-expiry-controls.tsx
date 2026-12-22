@@ -10,6 +10,7 @@ import { Bookmark, Clock, History } from "lucide-react";
 interface TicketExpiryBadgesProps {
   ticket: Partial<Ticket> | null | undefined;
   nowMs?: number;
+  salonTimezone?: string | null;
   showExpiryTime?: boolean;
   compact?: boolean;
   highContrast?: boolean;
@@ -19,6 +20,7 @@ interface TicketExpiryBadgesProps {
 export function TicketExpiryBadges({
   ticket,
   nowMs,
+  salonTimezone,
   showExpiryTime = false,
   compact = false,
   highContrast = false,
@@ -34,7 +36,7 @@ export function TicketExpiryBadges({
     isUrgent,
     formattedExpiryTime,
     countdownLabel,
-  } = getTicketExpiryInfo(ticket, nowMs);
+  } = getTicketExpiryInfo(ticket, nowMs, salonTimezone);
 
   const hasAnyBadge =
     isCarriedOver || isPinned || isExpired || (showExpiryTime && Boolean(formattedExpiryTime));

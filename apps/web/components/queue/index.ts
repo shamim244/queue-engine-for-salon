@@ -1,4 +1,6 @@
 export * from "./queue-helpers";
+export * from "./expiry-policy-helpers";
+export * from "./expiry-rule-controls";
 export * from "./queue-pocket-ticket";
 export * from "./queue-walkin-form";
 export * from "./queue-live-floor";

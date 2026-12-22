@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { PhoneInput, DEFAULT_COUNTRIES } from "@/components/ui/phone-input";
+import { SalonExpiryPolicyCard } from "@/components/owner/salon-expiry-policy-card";
 import QRCode from "qrcode";
 import {
   Store,
@@ -940,6 +941,33 @@ function OwnerStorefrontContent() {
           </Button>
         </div>
       </form>
+
+      {/* 7. QUEUE TOKEN EXPIRY & TIMEZONE OVERRIDE (Standalone Policy Card) */}
+      <div id="queue-expiry" className="scroll-mt-24">
+        <SalonExpiryPolicyCard
+          salon={salon}
+          onPolicyUpdated={(updatedSalon, effectivePolicy) => {
+            if (updatedSalon) {
+              const merged = effectivePolicy
+                ? { ...updatedSalon, effectiveExpiryPolicy: effectivePolicy }
+                : updatedSalon;
+              setSalon(merged);
+              setSelectedSalon(merged);
+            } else if (effectivePolicy && salon) {
+              const merged = {
+                ...salon,
+                expiryOverrideEnabled: effectivePolicy.source === "SALON_OVERRIDE",
+                timezone: effectivePolicy.timezone,
+                closingTime: effectivePolicy.closingTime,
+                autoExpireEnabled: effectivePolicy.autoExpireEnabled,
+                effectiveExpiryPolicy: effectivePolicy,
+              };
+              setSalon(merged);
+              setSelectedSalon(merged);
+            }
+          }}
+        />
+      </div>
     </div>
   );
 }

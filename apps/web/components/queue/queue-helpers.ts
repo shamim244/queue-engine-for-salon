@@ -1,5 +1,10 @@
 import type { Stylist, Ticket } from "@/lib/api";
 import { parseTimestampMs } from "@/lib/utils";
+import {
+  DEFAULT_TIMEZONE,
+  formatTimeInTimezone,
+  resolveValidTimeZone,
+} from "./expiry-policy-helpers";
 
 export const TERMINAL_TICKET_STATUSES = ["COMPLETED", "CANCELLED", "NO_SHOW", "EXPIRED"] as const;
 export const ACTIVE_TICKET_STATUSES = [
@@ -67,7 +72,8 @@ export interface TicketExpiryInfo {
 
 export function getTicketExpiryInfo(
   ticket: Partial<Ticket> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  salonTimezone?: string | null
 ): TicketExpiryInfo {
   const isPinned = Boolean(ticket?.doNotExpire);
   const carryOverCount = Number(ticket?.carryOverCount || 0);
@@ -76,21 +82,17 @@ export function getTicketExpiryInfo(
   const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
   const isExpired =
     ticket?.status === "EXPIRED" || (!isPinned && expiresAtMs !== null && expiresAtMs <= nowMs);
+  const effectiveTimezone = resolveValidTimeZone(
+    salonTimezone || ticket?.salonTimezone,
+    DEFAULT_TIMEZONE
+  );
 
   let formattedExpiryTime: string | null = null;
   let countdownLabel: string | null = null;
   let isUrgent = false;
 
   if (expiresAtMs !== null) {
-    formattedExpiryTime = `${new Date(expiresAtMs)
-      .toLocaleTimeString("en-IN", {
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-        timeZone: "Asia/Kolkata",
-      })
-      .replace(/\s+/g, " ")
-      .toUpperCase()} IST`;
+    formattedExpiryTime = formatTimeInTimezone(expiresAtMs, effectiveTimezone);
 
     if (!isPinned && !isExpired) {
       const diffMs = expiresAtMs - nowMs;

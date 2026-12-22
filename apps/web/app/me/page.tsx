@@ -110,6 +110,7 @@ function CustomerAccountContent() {
 
   // Live Active Queue Tickets for this Customer
   const [activeTickets, setActiveTickets] = useState<Ticket[]>([]);
+  const [salonTimezones, setSalonTimezones] = useState<Record<string, string>>({});
   const [expiredTicket, setExpiredTicket] = useState<Ticket | null>(null);
   const [realVisits, setRealVisits] = useState<VisitHistoryItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -211,6 +212,35 @@ function CustomerAccountContent() {
       }
       const nextActiveTickets = Array.from(uniqueActiveMap.values());
       setActiveTickets(nextActiveTickets);
+
+      // Resolve salon timezones for accurate local expiry display when tickets omit salonTimezone
+      const missingTzTargets = Array.from(
+        new Map(
+          nextActiveTickets
+            .filter((t) => !t.salonTimezone && (t.salonSlug || t.salonId))
+            .map((t) => [t.salonId, t.salonSlug || t.salonId])
+        ).entries()
+      );
+      if (missingTzTargets.length > 0) {
+        Promise.all(
+          missingTzTargets.map(async ([salonId, slugOrId]) => {
+            const salonRes = await api.salons.get(slugOrId).catch(() => null);
+            const tz = salonRes?.salon?.effectiveExpiryPolicy?.timezone || salonRes?.salon?.timezone;
+            return tz ? ([salonId, tz] as const) : null;
+          })
+        )
+          .then((pairs) => {
+            const resolved = pairs.filter((p): p is readonly [string, string] => Boolean(p));
+            if (resolved.length > 0) {
+              setSalonTimezones((prev) => {
+                const next = { ...prev };
+                for (const [id, tz] of resolved) next[id] = tz;
+                return next;
+              });
+            }
+          })
+          .catch(() => {});
+      }
 
       if (ticketsResp?.success) {
         if (ticketsResp.history && ticketsResp.history.length > 0) {
@@ -915,7 +945,12 @@ function CustomerAccountContent() {
                         </span>
                       </div>
 
-                      <TicketExpiryBadges ticket={ticket} nowMs={currentTimeMs} showExpiryTime={true} />
+                      <TicketExpiryBadges
+                        ticket={ticket}
+                        salonTimezone={ticket.salonTimezone || salonTimezones[ticket.salonId]}
+                        nowMs={currentTimeMs}
+                        showExpiryTime={true}
+                      />
 
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div className="flex items-center gap-4">

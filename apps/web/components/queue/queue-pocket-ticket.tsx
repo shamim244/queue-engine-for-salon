@@ -88,7 +88,9 @@ export function QueuePocketTicket({
   const isInChair = myTicket.status === "IN_SERVICE" || myTicket.status === "IN_CHAIR";
   const isPaused = myTicket.status === "PAUSED";
   const phoneDisplay = maskPhone(myTicket.customerPhone);
-  const expiryInfo = getTicketExpiryInfo(myTicket, currentTimeMs);
+  const salonTimezone =
+    salon?.effectiveExpiryPolicy?.timezone || salon?.timezone || myTicket.salonTimezone;
+  const expiryInfo = getTicketExpiryInfo(myTicket, currentTimeMs, salonTimezone);
 
   return (
     <Card className="border-2 border-amber-500/60 bg-gradient-to-b from-slate-900 to-slate-950 shadow-2xl shadow-amber-500/10">

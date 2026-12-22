@@ -1,10 +1,20 @@
 "use client";
 
 import React, { Suspense, useState, useEffect } from "react";
+import Link from "next/link";
 import { SettingsNav } from "@/components/admin/settings-nav";
 import { CompressionCenter } from "@/components/admin/compression-center";
 import { api } from "@/lib/api";
 import type { PlatformSettings } from "@/lib/api";
+import { ExpiryCutoffControls } from "@/components/queue/expiry-rule-controls";
+import {
+  DEFAULT_CLOSING_TIME,
+  DEFAULT_TIMEZONE,
+  getTimezoneDisplayLabel,
+  isValidClosingTime,
+  normalizeClosingTime,
+  resolveValidTimeZone,
+} from "@/components/queue/expiry-policy-helpers";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -24,6 +34,9 @@ import {
   Activity,
   MessageSquare,
   ShieldAlert,
+  Clock,
+  Globe,
+  Info,
 } from "lucide-react";
 
 interface SystemFormState {
@@ -31,6 +44,9 @@ interface SystemFormState {
   watchdogTimeoutSeconds: number;
   autoSummonThresholdSeconds: number;
   ticketRetentionHours: number;
+  defaultQueueAutoExpireEnabled: boolean;
+  defaultClosingTime: string;
+  defaultTimezone: string;
   provider: string;
   senderPhone: string;
   apiKey: string;
@@ -41,6 +57,9 @@ const defaultSystemState: SystemFormState = {
   watchdogTimeoutSeconds: 3,
   autoSummonThresholdSeconds: 180,
   ticketRetentionHours: 24,
+  defaultQueueAutoExpireEnabled: true,
+  defaultClosingTime: DEFAULT_CLOSING_TIME,
+  defaultTimezone: DEFAULT_TIMEZONE,
   provider: "SIMULATOR",
   senderPhone: "+91 98765 00000",
   apiKey: "env_secret_waba_test_key_xxxx",
@@ -81,6 +100,16 @@ function SystemSettingsContent() {
               data.engine?.autoSummonThresholdSeconds ?? defaultSystemState.autoSummonThresholdSeconds,
             ticketRetentionHours:
               data.engine?.ticketRetentionHours ?? defaultSystemState.ticketRetentionHours,
+            defaultQueueAutoExpireEnabled:
+              data.engine?.defaultQueueAutoExpireEnabled ?? defaultSystemState.defaultQueueAutoExpireEnabled,
+            defaultClosingTime: normalizeClosingTime(
+              data.engine?.defaultClosingTime,
+              defaultSystemState.defaultClosingTime
+            ),
+            defaultTimezone: resolveValidTimeZone(
+              data.general?.defaultTimezone,
+              defaultSystemState.defaultTimezone
+            ),
             provider: data.gateway?.provider || defaultSystemState.provider,
             senderPhone: data.gateway?.senderPhone || defaultSystemState.senderPhone,
             apiKey: defaultSystemState.apiKey,
@@ -100,6 +129,11 @@ function SystemSettingsContent() {
 
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (form.defaultQueueAutoExpireEnabled && !isValidClosingTime(form.defaultClosingTime)) {
+      setErrorMessage("Please enter a valid 24-hour HH:MM closing cutoff time (e.g. 23:59 or 02:00).");
+      return;
+    }
+
     setSaving(true);
     setSuccessMessage(null);
     setErrorMessage(null);
@@ -111,6 +145,8 @@ function SystemSettingsContent() {
           watchdogTimeoutSeconds: Number(form.watchdogTimeoutSeconds),
           autoSummonThresholdSeconds: Number(form.autoSummonThresholdSeconds),
           ticketRetentionHours: Number(form.ticketRetentionHours),
+          defaultQueueAutoExpireEnabled: form.defaultQueueAutoExpireEnabled,
+          defaultClosingTime: normalizeClosingTime(form.defaultClosingTime),
         },
         gateway: {
           provider: form.provider,
@@ -301,6 +337,82 @@ function SystemSettingsContent() {
               </p>
             </div>
           </CardContent>
+        </Card>
+
+        {/* Default Queue Token Expiry Policy */}
+        <Card className="bg-slate-900/60 border-slate-800">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-lg text-white flex items-center gap-2">
+                <Clock className="h-5 w-5 text-amber-400" />
+                Default Queue Token Expiry Policy
+              </CardTitle>
+              <Badge
+                variant={form.defaultQueueAutoExpireEnabled ? "success" : "secondary"}
+                className="text-xs"
+              >
+                {form.defaultQueueAutoExpireEnabled ? "Platform Auto-Expire ON" : "Platform Auto-Expire OFF"}
+              </Badge>
+            </div>
+            <CardDescription className="text-slate-400">
+              Global default cutoff schedule applied to walk-in queue tokens across all salons unless an Owner configures a custom branch override.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            {/* Active Platform Timezone Summary */}
+            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 text-xs">
+                <Globe className="h-4 w-4 text-blue-400 shrink-0" />
+                <div>
+                  <span className="text-slate-400 block text-[11px]">Active Platform Default Timezone</span>
+                  <strong className="text-white font-semibold">
+                    {getTimezoneDisplayLabel(form.defaultTimezone)}
+                  </strong>
+                </div>
+              </div>
+              <Link
+                href="/admin/settings"
+                className="inline-flex items-center justify-center min-h-[44px] sm:min-h-[36px] px-3 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-blue-300 hover:text-white hover:border-blue-500/50 transition-colors"
+              >
+                Change Default Timezone
+              </Link>
+            </div>
+
+            <ExpiryCutoffControls
+              autoExpireEnabled={form.defaultQueueAutoExpireEnabled}
+              onAutoExpireChange={(enabled) =>
+                setForm({ ...form, defaultQueueAutoExpireEnabled: enabled })
+              }
+              closingTime={form.defaultClosingTime}
+              onClosingTimeChange={(time) =>
+                setForm({ ...form, defaultClosingTime: time })
+              }
+              timezone={form.defaultTimezone}
+              disabled={loading || saving}
+              toggleLabel="Enable Default Auto-Expiry for Platform Salons"
+              toggleDescription="When ON (recommended), walk-in tokens expire automatically at the cutoff below unless marked 'Do Not Expire' by staff."
+            />
+
+            {/* Inheritance Warning */}
+            <div className="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-100">
+              <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <p className="leading-relaxed text-amber-200/90">
+                <strong>Automatic Tenant Inheritance:</strong> Updating this default immediately propagates to all salons on{" "}
+                <strong>Platform Default</strong> (updating their active non-pinned walk-in tokens), while salons with a{" "}
+                <strong>Custom Owner Override</strong> remain untouched.
+              </p>
+            </div>
+          </CardContent>
+          <CardFooter className="border-t border-slate-800/80 pt-5 flex justify-end">
+            <Button
+              type="submit"
+              disabled={saving}
+              className="min-h-[44px] bg-blue-600 hover:bg-blue-500 text-white gap-2 font-medium"
+            >
+              {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Save Engine &amp; Expiry Policy
+            </Button>
+          </CardFooter>
         </Card>
 
         {/* WhatsApp & SMS Notification Gateway */}

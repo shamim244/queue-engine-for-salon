@@ -17,6 +17,7 @@ interface ActiveQueueTableProps {
   activeTickets: Ticket[];
   loading: boolean;
   actionLoadingId: string | null;
+  salonTimezone?: string | null;
   onRefresh: () => void;
   onOpenCheckout: (ticket: Ticket) => void;
   onOpenSeatModal: (ticket: Ticket) => void;
@@ -31,6 +32,7 @@ export function ActiveQueueTable({
   activeTickets,
   loading,
   actionLoadingId,
+  salonTimezone,
   onRefresh,
   onOpenCheckout,
   onOpenSeatModal,
@@ -146,7 +148,13 @@ export function ActiveQueueTable({
                           </>
                         )}
                       </p>
-                      <TicketExpiryBadges ticket={ticket} showExpiryTime={true} compact className="mt-1" />
+                      <TicketExpiryBadges
+                        ticket={ticket}
+                        salonTimezone={salonTimezone}
+                        showExpiryTime={true}
+                        compact
+                        className="mt-1"
+                      />
                     </div>
                   </div>
 

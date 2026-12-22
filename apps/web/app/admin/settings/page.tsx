@@ -4,6 +4,7 @@ import React, { Suspense, useState, useEffect } from "react";
 import { SettingsNav } from "@/components/admin/settings-nav";
 import { api } from "@/lib/api";
 import type { PlatformSettings } from "@/lib/api";
+import { DEFAULT_TIMEZONE, getTimezoneOptions } from "@/components/queue/expiry-policy-helpers";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -247,19 +248,24 @@ function GeneralSettingsContent() {
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-medium text-slate-200">Default Timezone</label>
+              <label htmlFor="default-timezone-select" className="text-sm font-medium text-slate-200">
+                Default Timezone
+              </label>
               <select
+                id="default-timezone-select"
                 value={form.defaultTimezone}
                 onChange={(e) => setForm({ ...form, defaultTimezone: e.target.value })}
-                className="w-full h-10 px-3 rounded-md bg-slate-950 border border-slate-800 text-slate-200 text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full min-h-[44px] h-11 px-3 rounded-md bg-slate-950 border border-slate-800 text-slate-200 text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
               >
-                <option value="Asia/Kolkata">Asia/Kolkata (IST +05:30)</option>
-                <option value="UTC">UTC (Universal Coordinated Time)</option>
-                <option value="America/New_York">America/New_York (EST/EDT)</option>
-                <option value="Europe/London">Europe/London (GMT/BST)</option>
-                <option value="Asia/Dubai">Asia/Dubai (GST +04:00)</option>
-                <option value="Asia/Singapore">Asia/Singapore (SGT +08:00)</option>
+                {getTimezoneOptions(form.defaultTimezone || DEFAULT_TIMEZONE).map((tz) => (
+                  <option key={tz.value} value={tz.value}>
+                    {tz.label}
+                  </option>
+                ))}
               </select>
+              <p className="text-xs text-slate-500">
+                Applied to salons inheriting Platform Defaults; custom salon overrides keep their local timezone.
+              </p>
             </div>
           </CardContent>
         </Card>

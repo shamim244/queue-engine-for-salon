@@ -317,7 +317,13 @@ export default function OwnerStationPage() {
                       {currentlyServing.customerName}
                     </h3>
                     <p className="text-xs text-slate-400">{currentlyServing.serviceName}</p>
-                    <TicketExpiryBadges ticket={currentlyServing} showExpiryTime={true} compact className="mt-1.5" />
+                    <TicketExpiryBadges
+                      ticket={currentlyServing}
+                      salonTimezone={salon?.effectiveExpiryPolicy?.timezone || salon?.timezone}
+                      showExpiryTime={true}
+                      compact
+                      className="mt-1.5"
+                    />
                   </div>
 
                   <div className="rounded-2xl bg-slate-950 p-4 border border-slate-800 flex items-center justify-between text-xs">
@@ -551,7 +557,12 @@ export default function OwnerStationPage() {
                         <p className="text-xs text-slate-400">
                           {ticket.serviceName} ({ticket.totalDurationMinutes}m)
                         </p>
-                        <TicketExpiryBadges ticket={ticket} showExpiryTime={true} compact />
+                        <TicketExpiryBadges
+                          ticket={ticket}
+                          salonTimezone={salon?.effectiveExpiryPolicy?.timezone || salon?.timezone}
+                          showExpiryTime={true}
+                          compact
+                        />
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">

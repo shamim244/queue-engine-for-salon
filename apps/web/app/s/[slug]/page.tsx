@@ -216,7 +216,12 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
                   Est. wait ~{myActiveTicket.estimatedWaitMinutes || 5} mins
                 </span>
               </p>
-              <TicketExpiryBadges ticket={myActiveTicket} showExpiryTime={true} compact />
+              <TicketExpiryBadges
+                ticket={myActiveTicket}
+                salonTimezone={salon?.effectiveExpiryPolicy?.timezone || salon?.timezone}
+                showExpiryTime={true}
+                compact
+              />
             </div>
 
             <Link

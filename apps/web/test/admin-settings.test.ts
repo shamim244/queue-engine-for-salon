@@ -120,10 +120,20 @@ describe("Admin Settings Suite & Security Center", () => {
             defaultGracePeriodMinutes: 5,
             defaultBufferMinutes: 7,
           },
+          engine: {
+            heartbeatIntervalSeconds: 10,
+            watchdogTimeoutSeconds: 3,
+            autoSummonThresholdSeconds: 180,
+            ticketRetentionHours: 24,
+            defaultQueueAutoExpireEnabled: true,
+            defaultClosingTime: "02:00",
+          },
         });
         expect(updateMock).toHaveBeenCalledTimes(1);
         expect(res.success).toBe(true);
         expect(res.settings.general.platformName).toBe("Engine Que Global");
+        expect(res.settings.engine.defaultQueueAutoExpireEnabled).toBe(true);
+        expect(res.settings.engine.defaultClosingTime).toBe("02:00");
       } finally {
         api.admin.updateSettings = originalUpdate;
       }
@@ -315,6 +325,10 @@ describe("Admin Settings Suite & Security Center", () => {
       expect(html).toContain("Support Hotline Phone");
       expect(html).toContain("Default Currency");
       expect(html).toContain("Default Timezone");
+      expect(html).toContain("India (IST +05:30)");
+      expect(html).toContain("Asia/Kolkata");
+      expect(html).toContain("Asia/Dubai");
+      expect(html).toContain("America/New_York");
       expect(html).toContain("Default Grace Period");
       expect(html).toContain("Save Changes");
     });
@@ -340,6 +354,14 @@ describe("Admin Settings Suite & Security Center", () => {
 
       expect(html).toContain("System Engine &amp; Gateways");
       expect(html).toContain("Engine Telemetry Calibration");
+      expect(html).toContain("Default Queue Token Expiry Policy");
+      expect(html).toContain("Enable Default Auto-Expiry for Platform Salons");
+      expect(html).toContain("11:59 PM · Midnight Standard");
+      expect(html).toContain("02:00 AM · Night Shift");
+      expect(html).toContain("Custom Cutoff Time (HH:MM)");
+      expect(html).toContain("Plain-English Policy Preview");
+      expect(html).toContain("Automatic Tenant Inheritance");
+      expect(html).toContain("Save Engine &amp; Expiry Policy");
       expect(html).toContain("Heartbeat Ping Interval");
       expect(html).toContain("Watchdog SLA Timeout");
       expect(html).toContain("Notification Gateway");
