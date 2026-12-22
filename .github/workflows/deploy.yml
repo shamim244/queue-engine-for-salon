@@ -19,7 +19,7 @@ jobs:
   deploy:
     name: Production Deployment Grid
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
