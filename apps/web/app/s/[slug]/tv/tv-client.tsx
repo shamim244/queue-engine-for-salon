@@ -8,6 +8,7 @@ import { useSalonSocket } from "@/lib/socket";
 import { SalonNotFound } from "@/components/salon/salon-not-found";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency, maskPhone } from "@/lib/utils";
+import { TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 import { LiveServiceTimer } from "@/components/live-service-timer";
 import { ConnectionPill } from "@/components/connection-pill";
 import {
@@ -477,7 +478,10 @@ export default function TvClient({ slug }: { slug: string }) {
                         #{t.ticketNumber}
                       </div>
                       <div>
-                        <h3 className="text-xl font-black text-white">{t.customerName}</h3>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-xl font-black text-white">{t.customerName}</h3>
+                          <TicketExpiryBadges ticket={t} highContrast />
+                        </div>
                         <p className="text-xs font-mono text-slate-400 mt-0.5">
                           {t.customerPhone ? maskPhone(t.customerPhone) : "Walk-in Guest"}
                         </p>
@@ -537,7 +541,10 @@ export default function TvClient({ slug }: { slug: string }) {
                       #{t.ticketNumber}
                     </div>
                     <div>
-                      <h4 className="text-base sm:text-lg font-bold text-white">{t.customerName}</h4>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-base sm:text-lg font-bold text-white">{t.customerName}</h4>
+                        <TicketExpiryBadges ticket={t} highContrast />
+                      </div>
                       <p className="text-xs text-slate-400 font-mono mt-0.5">
                         {t.customerPhone ? maskPhone(t.customerPhone) : "Walk-in Guest"}
                       </p>

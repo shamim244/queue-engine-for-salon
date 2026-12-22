@@ -4,6 +4,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatCurrency } from "@/lib/utils";
+import { TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 import { Armchair, Check } from "lucide-react";
 
 interface ChairsFloorGridProps {
@@ -140,6 +141,7 @@ export function ChairsFloorGrid({
                         <span className="text-amber-300 ml-1">({seatedTicket.couponCode})</span>
                       )}
                     </p>
+                    <TicketExpiryBadges ticket={seatedTicket} compact />
                     <Button
                       size="sm"
                       onClick={() => onOpenCheckout(seatedTicket)}
@@ -160,6 +162,7 @@ export function ChairsFloorGrid({
                       </span>
                     </div>
                     <p className="text-[10px] text-amber-300/80">Summoned (WhatsApp Sent)</p>
+                    <TicketExpiryBadges ticket={summonedTicket} compact />
                     <div className="flex gap-1.5 pt-1">
                       <Button
                         size="sm"

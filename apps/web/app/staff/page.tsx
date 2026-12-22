@@ -214,6 +214,26 @@ export default function StaffDashboardPage() {
     }
   };
 
+  const handleToggleDoNotExpire = async (ticket: Ticket) => {
+    setActionLoading(true);
+    triggerHaptic("tap");
+    try {
+      const nextKeep = !ticket.doNotExpire;
+      await api.queue.toggleDoNotExpire(ticket.id, nextKeep);
+      showToast(
+        nextKeep
+          ? `Ticket #${ticket.ticketNumber} kept for tomorrow (no expiry).`
+          : `Ticket #${ticket.ticketNumber} restored to same-day expiry.`,
+        "success"
+      );
+      fetchQueueData();
+    } catch (err: any) {
+      showToast(err.message || "Failed to update expiry lock", "error");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   // 1-Tap Handover Chair to Another Stylist
   const handleOpenTransfer = (ticket: Ticket) => {
     setTransferTicket(ticket);
@@ -320,6 +340,7 @@ export default function StaffDashboardPage() {
             actionLoading={actionLoading}
             hasInChairTicket={!!myInChairTicket}
             onStartService={handleStartService}
+            onToggleDoNotExpire={handleToggleDoNotExpire}
           />
         </div>
       </div>

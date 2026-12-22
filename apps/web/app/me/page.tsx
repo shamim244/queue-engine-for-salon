@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
-import { api } from "@/lib/api";
+import { api, getAuthToken } from "@/lib/api";
 import type { Ticket, Appointment, Coupon } from "@/lib/api";
 import { RescheduleModal } from "@/components/booking/reschedule-modal";
 import { useSalonSocket } from "@/lib/socket";
@@ -15,6 +15,11 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose } from "@/components/ui/dialog";
 import { formatCurrency } from "@/lib/utils";
 import { AuthGuard } from "@/components/auth-guard";
+import {
+  buildTicketQueueUrl,
+  isActiveTicketStatus,
+  TicketExpiryBadges,
+} from "@/components/queue";
 import {
   User,
   Scissors,
@@ -59,6 +64,7 @@ interface VisitHistoryItem {
   amount: number;
   paymentMethod: "CASH" | "UPI";
   invoiceNumber: string;
+  status?: string;
 }
 
 interface CustomerLoyaltyCardData {
@@ -102,10 +108,12 @@ function CustomerAccountContent() {
   const [activeTab, setActiveTab] = useState<"overview" | "specs" | "loyalty" | "history" | "referrals">("overview");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  // Live Active Queue Ticket for this Customer
-  const [activeTicket, setActiveTicket] = useState<Ticket | null>(null);
+  // Live Active Queue Tickets for this Customer
+  const [activeTickets, setActiveTickets] = useState<Ticket[]>([]);
+  const [expiredTicket, setExpiredTicket] = useState<Ticket | null>(null);
   const [realVisits, setRealVisits] = useState<VisitHistoryItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [currentTimeMs, setCurrentTimeMs] = useState<number>(() => Date.now());
 
   // Multi-Salon Loyalty Cards & Vouchers
   const [loyaltyCards, setLoyaltyCards] = useState<CustomerLoyaltyCardData[]>([]);
@@ -156,25 +164,55 @@ function CustomerAccountContent() {
   };
 
   const fetchCustomerData = useCallback(async () => {
-    if (!userPhone) return;
+    const hasAuth = Boolean(user || getAuthToken());
+    if (!userPhone && !hasAuth) return;
     setLoadingData(true);
     try {
-      const [ticketsResp, apptResp, loyaltyResp, profileResp, walletResp, couponsResp] = await Promise.all([
-        api.queue.getCustomerTickets(userPhone).catch(() => ({ success: false } as any)),
-        api.appointments.getByCustomer(userPhone).catch(() => ({ success: false, appointments: [] } as any)),
-        api.loyalty.getCustomerCards(userPhone).catch(() => ({ success: false, cards: [] } as any)),
-        api.customer.getProfile(userPhone).catch(() => ({ success: false, profile: null } as any)),
-        api.wallets.getBalance("CONSUMER", userPhone).catch(() => ({ success: false, balance: 0 } as any)),
+      const [myActiveResp, ticketsResp, apptResp, loyaltyResp, profileResp, walletResp, couponsResp] = await Promise.all([
+        hasAuth ? api.queue.getMyActive().catch(() => null) : Promise.resolve(null),
+        userPhone ? api.queue.getCustomerTickets(userPhone).catch(() => ({ success: false } as any)) : Promise.resolve(null),
+        userPhone ? api.appointments.getByCustomer(userPhone).catch(() => ({ success: false, appointments: [] } as any)) : Promise.resolve(null),
+        userPhone ? api.loyalty.getCustomerCards(userPhone).catch(() => ({ success: false, cards: [] } as any)) : Promise.resolve(null),
+        userPhone ? api.customer.getProfile(userPhone).catch(() => ({ success: false, profile: null } as any)) : Promise.resolve(null),
+        userPhone ? api.wallets.getBalance("CONSUMER", userPhone).catch(() => ({ success: false, balance: 0 } as any)) : Promise.resolve(null),
         api.coupons.getAll({ status: "ACTIVE" }).catch(() => ({ success: false, coupons: [] } as any)),
       ]);
 
-      // 1. Tickets & History
+      // 1. Active Tickets (merge authenticated /my-active + /customer/:phone) & History
+      const candidateTickets: Ticket[] = [];
+      if (myActiveResp?.success && Array.isArray(myActiveResp.activeTickets)) {
+        candidateTickets.push(...myActiveResp.activeTickets);
+      }
       if (ticketsResp?.success) {
-        if (ticketsResp.activeTicket) {
-          setActiveTicket(ticketsResp.activeTicket);
-        } else {
-          setActiveTicket(null);
+        if (Array.isArray(ticketsResp.activeTickets)) {
+          candidateTickets.push(...ticketsResp.activeTickets);
         }
+        if (ticketsResp.activeTicket) {
+          candidateTickets.push(ticketsResp.activeTicket);
+        }
+      }
+
+      const uniqueActiveMap = new Map<string, Ticket>();
+      let detectedExpired: Ticket | null = null;
+      for (const t of candidateTickets) {
+        if (!t?.id) continue;
+        if (t.status === "EXPIRED") {
+          detectedExpired = t;
+          if (typeof window !== "undefined" && t.salonSlug) {
+            try {
+              localStorage.removeItem(`ticket_${t.salonSlug}`);
+            } catch {}
+          }
+          continue;
+        }
+        if (isActiveTicketStatus(t.status)) {
+          uniqueActiveMap.set(t.id, t);
+        }
+      }
+      const nextActiveTickets = Array.from(uniqueActiveMap.values());
+      setActiveTickets(nextActiveTickets);
+
+      if (ticketsResp?.success) {
         if (ticketsResp.history && ticketsResp.history.length > 0) {
           const mapped: VisitHistoryItem[] = ticketsResp.history.map((t: any, idx: number) => ({
             id: t.id,
@@ -186,17 +224,36 @@ function CustomerAccountContent() {
                   month: "short",
                   year: "numeric",
                 })
+              : t.expiredAt
+              ? new Date(t.expiredAt).toLocaleDateString("en-IN", {
+                  day: "2-digit",
+                  month: "short",
+                  year: "numeric",
+                })
               : "Recent Visit",
             service: t.serviceName || "Haircut & Styling",
             stylistName: t.stylistName || "Assigned Stylist",
             amount: t.paymentAmount || t.totalPrice || 150,
             paymentMethod: t.paymentStatus === "ONLINE_PAID" ? "UPI" : "CASH",
             invoiceNumber: `EQ-IN-${t.ticketNumber || 8400 + idx}`,
+            status: t.status,
           }));
           setRealVisits(mapped);
+          if (!detectedExpired && nextActiveTickets.length === 0) {
+            const recentExpired = ticketsResp.history.find((t: Ticket) => t.status === "EXPIRED");
+            if (recentExpired) {
+              detectedExpired = recentExpired;
+            }
+          }
         } else {
           setRealVisits([]);
         }
+      }
+
+      if (detectedExpired) {
+        setExpiredTicket(detectedExpired);
+      } else if (nextActiveTickets.length > 0) {
+        setExpiredTicket(null);
       }
 
       // 2. Prepaid Appointments
@@ -261,23 +318,54 @@ function CustomerAccountContent() {
     fetchCustomerData();
   }, [fetchCustomerData]);
 
+  // Client-computed clock for live expiry countdown display (GEMINI.md Rule 1)
+  useEffect(() => {
+    if (activeTickets.length === 0) return;
+    setCurrentTimeMs(Date.now());
+    const timer = setInterval(() => {
+      setCurrentTimeMs(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [activeTickets.length]);
+
+  const primaryActiveTicket = activeTickets[0] || null;
+  const preferredSalonSlug =
+    primaryActiveTicket?.salonSlug ||
+    appointments[0]?.salonSlug ||
+    loyaltyCards[0]?.salonSlug ||
+    realVisits[0]?.salonSlug ||
+    null;
+
   // Real-time WebSocket hook: Subscribe to current salon so customer ticket updates are caught live
-  const effectiveSalonId = activeTicket?.salonId || (user as any)?.salonId || undefined;
+  const effectiveSalonId = primaryActiveTicket?.salonId || (user as any)?.salonId || undefined;
   useSalonSocket(effectiveSalonId, (event) => {
     console.log("[Customer Portal /me] Socket event:", event.type);
+    if (event.type === "TICKET_EXPIRED" && event.ticket) {
+      setExpiredTicket(event.ticket);
+      if (typeof window !== "undefined" && event.ticket.salonSlug) {
+        try {
+          localStorage.removeItem(`ticket_${event.ticket.salonSlug}`);
+        } catch {}
+      }
+    }
     fetchCustomerData();
   });
 
-  const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
+  const [cancelTargetTicket, setCancelTargetTicket] = useState<Ticket | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
   const handleConfirmCancelTicket = async () => {
-    if (!activeTicket) return;
+    if (!cancelTargetTicket) return;
     setCancelling(true);
     try {
-      await api.queue.cancel(activeTicket.id, "Customer left via portal");
-      setActiveTicket(null);
-      setIsCancelConfirmOpen(false);
+      await api.queue.cancel(cancelTargetTicket.id, "Customer left via portal");
+      setActiveTickets((prev) => prev.filter((t) => t.id !== cancelTargetTicket.id));
+      if (typeof window !== "undefined" && cancelTargetTicket.salonSlug) {
+        try {
+          localStorage.removeItem(`ticket_${cancelTargetTicket.salonSlug}`);
+        } catch {}
+      }
+      setCancelTargetTicket(null);
       showToast("Your queue spot has been cancelled.", "info");
       fetchCustomerData();
     } catch (err: any) {
@@ -317,7 +405,7 @@ function CustomerAccountContent() {
 
   const handleCopyReferral = () => {
     if (typeof window === "undefined") return;
-    const shareUrl = `${window.location.origin}/s/getsalon?ref=${consumerRefCode}`;
+    const shareUrl = `${window.location.origin}/s/${preferredSalonSlug || "getsalon"}?ref=${consumerRefCode}`;
     navigator.clipboard.writeText(shareUrl);
     setCopiedReferral(true);
     showToast("Referral link copied to clipboard!", "success");
@@ -326,7 +414,7 @@ function CustomerAccountContent() {
 
   const handleWhatsAppShare = () => {
     if (typeof window === "undefined") return;
-    const shareUrl = `${window.location.origin}/s/getsalon?ref=${consumerRefCode}`;
+    const shareUrl = `${window.location.origin}/s/${preferredSalonSlug || "getsalon"}?ref=${consumerRefCode}`;
     const text = encodeURIComponent(
       `Hey! Join live queues and skip the wait at salons with EngineQue. Use my referral code *${consumerRefCode}* to get special discounts: ${shareUrl}`
     );
@@ -400,14 +488,34 @@ function CustomerAccountContent() {
             </div>
           </div>
 
-          {/* Quick Action: Join Live Queue */}
-          <Link href="/s/getsalon" className="block">
+          {/* Quick Action: Open Live Pocket Board or Join Live Queue */}
+          <Link
+            href={
+              primaryActiveTicket
+                ? buildTicketQueueUrl(primaryActiveTicket.salonSlug || preferredSalonSlug || "getsalon", primaryActiveTicket.id)
+                : preferredSalonSlug
+                ? `/s/${encodeURIComponent(preferredSalonSlug)}/queue`
+                : "/s/getsalon"
+            }
+            onClick={() => {
+              if (primaryActiveTicket?.salonSlug && typeof window !== "undefined") {
+                try {
+                  localStorage.setItem(`ticket_${primaryActiveTicket.salonSlug}`, primaryActiveTicket.id);
+                } catch {}
+              }
+            }}
+            className="block"
+          >
             <Button
               size="sm"
-              className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs gap-2 shadow-md shadow-amber-500/20"
+              className="w-full min-h-[44px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs gap-2 shadow-md shadow-amber-500/20"
             >
               <Scissors className="h-3.5 w-3.5" />
-              <span>Join Live Salon Queue</span>
+              <span>
+                {primaryActiveTicket
+                  ? `Open Live Ticket #${primaryActiveTicket.ticketNumber}`
+                  : "Join Live Salon Queue"}
+              </span>
             </Button>
           </Link>
 
@@ -546,10 +654,29 @@ function CustomerAccountContent() {
                 </p>
               </div>
 
-              <Link href="/s/getsalon">
-                <Button size="lg" className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm gap-2 rounded-xl shadow-lg shadow-amber-500/20">
+              <Link
+                href={
+                  primaryActiveTicket
+                    ? buildTicketQueueUrl(primaryActiveTicket.salonSlug || preferredSalonSlug || "getsalon", primaryActiveTicket.id)
+                    : preferredSalonSlug
+                    ? `/s/${encodeURIComponent(preferredSalonSlug)}/queue`
+                    : "/s/getsalon"
+                }
+                onClick={() => {
+                  if (primaryActiveTicket?.salonSlug && typeof window !== "undefined") {
+                    try {
+                      localStorage.setItem(`ticket_${primaryActiveTicket.salonSlug}`, primaryActiveTicket.id);
+                    } catch {}
+                  }
+                }}
+              >
+                <Button size="lg" className="min-h-[48px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm gap-2 rounded-xl shadow-lg shadow-amber-500/20">
                   <Sparkles className="h-4 w-4" />
-                  <span>1-Tap Re-Queue for My Cut</span>
+                  <span>
+                    {primaryActiveTicket
+                      ? `Open Live Pocket Ticket #${primaryActiveTicket.ticketNumber}`
+                      : "1-Tap Re-Queue for My Cut"}
+                  </span>
                 </Button>
               </Link>
             </div>
@@ -717,76 +844,136 @@ function CustomerAccountContent() {
               </div>
             )}
 
-            {/* LIVE ACTIVE QUEUE TICKET TRACKER */}
-            {activeTicket && (
-              <Card className="border-2 border-amber-500 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/40 p-6 space-y-4 shadow-2xl animate-in zoom-in-95">
-                <div className="flex items-center justify-between pb-3 border-b border-amber-500/30">
-                  <Badge
-                    variant={
-                      activeTicket.status === "CALLED" || activeTicket.status === "SUMMONED"
-                        ? "warning"
-                        : activeTicket.status === "IN_SERVICE" || activeTicket.status === "IN_CHAIR"
-                        ? "success"
-                        : "default"
-                    }
-                    className="px-3 py-1 text-xs font-bold"
-                  >
-                    {activeTicket.status === "CALLED" || activeTicket.status === "SUMMONED"
-                      ? "📢 STEP TO CHAIR NOW!"
-                      : activeTicket.status === "IN_SERVICE" || activeTicket.status === "IN_CHAIR"
-                      ? "💺 CURRENTLY IN CHAIR"
-                      : activeTicket.status === "SOFT_BUMPED"
-                      ? "⏳ 3-MIN HOLD"
-                      : "🎟️ ACTIVE IN QUEUE"}
-                  </Badge>
-
-                  <span className="text-xs text-amber-400 font-semibold">
-                    {activeTicket.salonName || "Salon Queue"}
-                  </span>
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-center gap-4">
-                    <div className="h-16 w-16 rounded-2xl bg-amber-500 text-slate-950 font-black text-3xl flex items-center justify-center shadow-lg shadow-amber-500/20">
-                      #{activeTicket.ticketNumber}
-                    </div>
-                    <div>
-                      <h3 className="text-xl font-black text-white">{activeTicket.serviceName || "Haircut Service"}</h3>
-                      <p className="text-xs text-slate-400">
-                        {activeTicket.salonName} · {activeTicket.stylistName ? `Barber: ${activeTicket.stylistName}` : "Fastest Available Barber"}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="text-right">
-                    <span className="text-xs text-slate-400 block">Est. Wait</span>
-                    <span className="text-2xl font-black text-blue-400">
-                      ~{activeTicket.estimatedWaitMinutes > 0
-                        ? activeTicket.estimatedWaitMinutes
-                        : (activeTicket.positionInQueue > 1 ? Math.max(5, (activeTicket.positionInQueue - 1) * 15) : 5)}m
+            {/* EXPIRED QUEUE TOKEN NOTICE */}
+            {expiredTicket && activeTickets.length === 0 && (
+              <Card className="border border-rose-500/40 bg-gradient-to-br from-slate-900 via-slate-900 to-rose-950/20 p-5 space-y-3 shadow-xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="bg-rose-500/20 border-rose-500/40 text-rose-300 text-xs font-bold">
+                      EXPIRED
+                    </Badge>
+                    <span className="text-sm font-bold text-white">
+                      Queue Token #{expiredTicket.ticketNumber} Expired
                     </span>
                   </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 pt-2">
-                  <Link href={`/s/${activeTicket.salonSlug || "getsalon"}`} className="flex-1">
-                    <Button size="sm" className="w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs gap-1.5">
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      <span>Open Live Pocket Board</span>
-                    </Button>
-                  </Link>
-
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setIsCancelConfirmOpen(true)}
-                    className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-semibold gap-1"
+                  <button
+                    type="button"
+                    onClick={() => setExpiredTicket(null)}
+                    className="text-xs text-slate-400 hover:text-white p-1"
+                    aria-label="Dismiss expired ticket notice"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Leave Queue</span>
-                  </Button>
+                    ✕
+                  </button>
                 </div>
+                <p className="text-xs text-slate-300">
+                  Your earlier queue token at <strong className="text-white">{expiredTicket.salonName || "the salon"}</strong> expired after business hours. Tap below to join today&apos;s live queue fresh.
+                </p>
+                <Link href={`/s/${encodeURIComponent(expiredTicket.salonSlug || preferredSalonSlug || "getsalon")}/queue`} className="block">
+                  <Button size="sm" className="min-h-[44px] w-full sm:w-auto bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs gap-1.5">
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Join Today&apos;s Queue Fresh</span>
+                  </Button>
+                </Link>
               </Card>
+            )}
+
+            {/* LIVE ACTIVE QUEUE TICKET TRACKERS (Multi-Ticket Support) */}
+            {activeTickets.length > 0 && (
+              <div className="space-y-4">
+                {activeTickets.map((ticket) => {
+                  const targetSlug = ticket.salonSlug || preferredSalonSlug || "getsalon";
+                  const pocketHref = buildTicketQueueUrl(targetSlug, ticket.id);
+                  return (
+                    <Card
+                      key={ticket.id}
+                      className="border-2 border-amber-500 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/40 p-6 space-y-4 shadow-2xl animate-in zoom-in-95"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-amber-500/30">
+                        <Badge
+                          variant={
+                            ticket.status === "CALLED" || ticket.status === "SUMMONED"
+                              ? "warning"
+                              : ticket.status === "IN_SERVICE" || ticket.status === "IN_CHAIR"
+                              ? "success"
+                              : "default"
+                          }
+                          className="px-3 py-1 text-xs font-bold"
+                        >
+                          {ticket.status === "CALLED" || ticket.status === "SUMMONED"
+                            ? "📢 STEP TO CHAIR NOW!"
+                            : ticket.status === "IN_SERVICE" || ticket.status === "IN_CHAIR"
+                            ? "💺 CURRENTLY IN CHAIR"
+                            : ticket.status === "SOFT_BUMPED"
+                            ? "⏳ 3-MIN HOLD"
+                            : ticket.status === "PAUSED"
+                            ? "☕ PAUSED · HOLDING SPOT"
+                            : "🎟️ ACTIVE IN QUEUE"}
+                        </Badge>
+
+                        <span className="text-xs text-amber-400 font-semibold">
+                          {ticket.salonName || "Salon Queue"}
+                        </span>
+                      </div>
+
+                      <TicketExpiryBadges ticket={ticket} nowMs={currentTimeMs} showExpiryTime={true} />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-center gap-4">
+                          <div className="h-16 w-16 rounded-2xl bg-amber-500 text-slate-950 font-black text-3xl flex items-center justify-center shadow-lg shadow-amber-500/20 shrink-0">
+                            #{ticket.ticketNumber}
+                          </div>
+                          <div>
+                            <h3 className="text-xl font-black text-white">{ticket.serviceName || "Haircut Service"}</h3>
+                            <p className="text-xs text-slate-400">
+                              {ticket.salonName} · {ticket.stylistName ? `Barber: ${ticket.stylistName}` : "Fastest Available Barber"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <span className="text-xs text-slate-400 block">Est. Wait</span>
+                          <span className="text-2xl font-black text-blue-400">
+                            ~{ticket.estimatedWaitMinutes > 0
+                              ? ticket.estimatedWaitMinutes
+                              : (ticket.positionInQueue > 1 ? Math.max(5, (ticket.positionInQueue - 1) * 15) : 5)}m
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+                        <Link
+                          href={pocketHref}
+                          onClick={() => {
+                            if (typeof window !== "undefined" && targetSlug) {
+                              try {
+                                localStorage.setItem(`ticket_${targetSlug}`, ticket.id);
+                              } catch {}
+                            }
+                          }}
+                          className="flex-1"
+                        >
+                          <Button size="sm" className="w-full min-h-[44px] bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs gap-1.5">
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open Live Pocket Board</span>
+                          </Button>
+                        </Link>
+
+                        {ticket.status !== "IN_CHAIR" && ticket.status !== "IN_SERVICE" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setCancelTargetTicket(ticket)}
+                            className="min-h-[44px] border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-xs font-semibold gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Leave Queue</span>
+                          </Button>
+                        )}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
             )}
 
             {/* Quick KPI Overview Cards */}
@@ -962,7 +1149,7 @@ function CustomerAccountContent() {
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
                   When you visit any partner salon and complete your haircut or grooming session, your digital loyalty stamp card will automatically activate right here!
                 </p>
-                <Link href="/s/getsalon">
+                <Link href={preferredSalonSlug ? `/s/${encodeURIComponent(preferredSalonSlug)}` : "/s/getsalon"}>
                   <Button size="sm" className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs mt-2">
                     Browse Partner Salons
                   </Button>
@@ -1177,24 +1364,39 @@ function CustomerAccountContent() {
                       </div>
 
                       <div className="flex items-center justify-between sm:justify-end gap-4">
-                        <div className="text-right">
-                          <span className="text-sm font-black text-emerald-400">
-                            {formatCurrency(item.amount)}
-                          </span>
-                          <span className="text-[10px] text-slate-500 block uppercase font-mono">
-                            {item.paymentMethod} PAID
-                          </span>
-                        </div>
+                        {item.status === "EXPIRED" || item.status === "CANCELLED" || item.status === "NO_SHOW" ? (
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-bold uppercase ${
+                              item.status === "EXPIRED"
+                                ? "border-rose-500/40 text-rose-300 bg-rose-500/10"
+                                : "border-slate-700 text-slate-400"
+                            }`}
+                          >
+                            {item.status}
+                          </Badge>
+                        ) : (
+                          <>
+                            <div className="text-right">
+                              <span className="text-sm font-black text-emerald-400">
+                                {formatCurrency(item.amount)}
+                              </span>
+                              <span className="text-[10px] text-slate-500 block uppercase font-mono">
+                                {item.paymentMethod} PAID
+                              </span>
+                            </div>
 
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setSelectedInvoice(item)}
-                          className="text-xs h-8 border-slate-700 hover:border-blue-400 text-slate-300 gap-1.5"
-                        >
-                          <Download className="h-3.5 w-3.5 text-blue-400" />
-                          <span>Invoice</span>
-                        </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setSelectedInvoice(item)}
+                              className="text-xs h-8 border-slate-700 hover:border-blue-400 text-slate-300 gap-1.5"
+                            >
+                              <Download className="h-3.5 w-3.5 text-blue-400" />
+                              <span>Invoice</span>
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1370,8 +1572,8 @@ function CustomerAccountContent() {
       </Dialog>
 
       {/* Modal: Confirm Cancel Queue Spot */}
-      <Dialog open={isCancelConfirmOpen} onOpenChange={setIsCancelConfirmOpen}>
-        <DialogClose onClose={() => setIsCancelConfirmOpen(false)} />
+      <Dialog open={Boolean(cancelTargetTicket)} onOpenChange={(open) => !open && setCancelTargetTicket(null)}>
+        <DialogClose onClose={() => setCancelTargetTicket(null)} />
         <div>
           <DialogHeader>
             <DialogTitle className="text-rose-400 flex items-center gap-2">
@@ -1380,7 +1582,7 @@ function CustomerAccountContent() {
             </DialogTitle>
             <DialogDescription>
               Are you sure you want to cancel your queue ticket{" "}
-              <strong className="text-white">#{activeTicket?.ticketNumber}</strong>? Your position will be released to other waiting clients.
+              <strong className="text-white">#{cancelTargetTicket?.ticketNumber}</strong>? Your position will be released to other waiting clients.
             </DialogDescription>
           </DialogHeader>
 
@@ -1388,7 +1590,7 @@ function CustomerAccountContent() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setIsCancelConfirmOpen(false)}
+              onClick={() => setCancelTargetTicket(null)}
               disabled={cancelling}
             >
               Keep My Spot
@@ -1411,7 +1613,7 @@ function CustomerAccountContent() {
           isOpen={!!reschedulingAppt}
           onClose={() => setReschedulingAppt(null)}
           appointment={reschedulingAppt}
-          salonSlug={reschedulingAppt.salonSlug || "getsalon"}
+          salonSlug={reschedulingAppt.salonSlug || preferredSalonSlug || "getsalon"}
           onSuccess={(updated) => {
             showToast(`Appointment rescheduled successfully to ${updated.slotStartTime}!`, "success");
             setReschedulingAppt(null);

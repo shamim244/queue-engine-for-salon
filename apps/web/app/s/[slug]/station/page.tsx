@@ -758,6 +758,29 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
     }
   };
 
+  const handleToggleDoNotExpire = async (ticket: Ticket) => {
+    setProcessingAction(true);
+    try {
+      const nextKeep = !ticket.doNotExpire;
+      const resp = await api.queue.toggleDoNotExpire(ticket.id, nextKeep);
+      if (resp.ticket) {
+        if (currentlyServing?.id === ticket.id) setCurrentlyServing(resp.ticket);
+        if (summonedTicket?.id === ticket.id) setSummonedTicket(resp.ticket);
+      }
+      showToast(
+        nextKeep
+          ? `Ticket #${ticket.ticketNumber} kept for tomorrow (no expiry).`
+          : `Ticket #${ticket.ticketNumber} restored to same-day expiry.`,
+        "success"
+      );
+      fetchStationData();
+    } catch (err) {
+      showToast("Error updating expiry lock: " + (err as Error).message, "error");
+    } finally {
+      setProcessingAction(false);
+    }
+  };
+
   const handleFinishCheckout = async (
     paymentStatus: "CASH_PAID" | "ONLINE_PAID",
     finalAmount?: number,
@@ -1160,6 +1183,7 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
                 onPauseAndCallNext={handlePauseAndCallNext}
                 onHoldAndCallNext={handleHoldAndCallNext}
                 onTransferChair={() => handleOpenTransferModal(summonedTicket)}
+                onToggleDoNotExpire={handleToggleDoNotExpire}
                 onNoShow={() => setIsNoShowModalOpen(true)}
                 onReAnnounce={() =>
                   speakAnnouncement(
@@ -1180,6 +1204,7 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
                 onToggleGroomingTag={handleToggleGroomingTag}
                 onUpdateNotes={handleUpdateNotes}
                 onTransferChair={() => handleOpenTransferModal(currentlyServing)}
+                onToggleDoNotExpire={handleToggleDoNotExpire}
                 onProceedToCheckout={() => setIsCheckoutOpen(true)}
                 onOpenAddServices={() => setIsAddServicesOpen(true)}
               />
@@ -1197,6 +1222,7 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
               onPauseTicket={handlePauseTicket}
               onResumeTicket={handleResumeTicket}
               onTransferTicket={handleOpenTransferModal}
+              onToggleDoNotExpire={handleToggleDoNotExpire}
             />
           </div>
         </div>

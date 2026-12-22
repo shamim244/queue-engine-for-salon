@@ -4,6 +4,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, maskPhone } from "@/lib/utils";
+import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 import {
   Armchair,
   RefreshCw,
@@ -21,6 +22,7 @@ interface ActiveQueueTableProps {
   onOpenSeatModal: (ticket: Ticket) => void;
   onSummon: (ticketId: string) => void;
   onSoftBump: (ticketId: string) => void;
+  onToggleDoNotExpire?: (ticket: Ticket) => void;
   onRequestCancel: (ticket: Ticket) => void;
   onOpenQuickAdd: () => void;
 }
@@ -34,6 +36,7 @@ export function ActiveQueueTable({
   onOpenSeatModal,
   onSummon,
   onSoftBump,
+  onToggleDoNotExpire,
   onRequestCancel,
   onOpenQuickAdd,
 }: ActiveQueueTableProps) {
@@ -143,11 +146,12 @@ export function ActiveQueueTable({
                           </>
                         )}
                       </p>
+                      <TicketExpiryBadges ticket={ticket} showExpiryTime={true} compact className="mt-1" />
                     </div>
                   </div>
 
                   {/* Front Desk Direct Action Buttons with 44px min touch target */}
-                  <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 self-end sm:self-center shrink-0">
                     {isSeated ? (
                       <Button
                         size="sm"
@@ -204,6 +208,15 @@ export function ActiveQueueTable({
                           Seat
                         </Button>
                       </>
+                    )}
+
+                    {onToggleDoNotExpire && (
+                      <KeepTicketToggleButton
+                        ticket={ticket}
+                        loading={isTicketLoading}
+                        onToggle={onToggleDoNotExpire}
+                        compact
+                      />
                     )}
 
                     {/* Quick Cancel button */}

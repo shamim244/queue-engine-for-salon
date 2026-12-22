@@ -4,6 +4,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Users, User, Shuffle, Lock, Coffee, RotateCcw, ArrowRightLeft } from "lucide-react";
+import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 
 interface StationWaitingQueueProps {
   allTickets: Ticket[];
@@ -14,6 +15,7 @@ interface StationWaitingQueueProps {
   onPauseTicket?: (ticket: Ticket) => void;
   onResumeTicket?: (ticket: Ticket) => void;
   onTransferTicket?: (ticket: Ticket) => void;
+  onToggleDoNotExpire?: (ticket: Ticket) => void;
 }
 
 export function StationWaitingQueue({
@@ -25,6 +27,7 @@ export function StationWaitingQueue({
   onPauseTicket,
   onResumeTicket,
   onTransferTicket,
+  onToggleDoNotExpire,
 }: StationWaitingQueueProps) {
   const [activeTab, setActiveTab] = useState<"YOURS" | "OTHER" | "PAUSED">("YOURS");
 
@@ -151,7 +154,7 @@ export function StationWaitingQueue({
               return (
                 <div
                   key={t.id}
-                  className="py-3 flex items-center justify-between gap-3 text-xs"
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
                 >
                   <div className="flex items-center gap-3">
                     <span className="font-bold text-amber-400 font-mono text-sm shrink-0">
@@ -159,7 +162,7 @@ export function StationWaitingQueue({
                     </span>
                     <div>
                       <p className="font-bold text-white text-sm">{t.customerName}</p>
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
                         {isPaused ? (
                           <span className="text-blue-400 font-semibold flex items-center gap-0.5">
                             <Coffee className="h-3 w-3 inline text-amber-400" /> Stepped Out / Errand
@@ -186,10 +189,11 @@ export function StationWaitingQueue({
                           </>
                         )}
                       </div>
+                      <TicketExpiryBadges ticket={t} showExpiryTime={true} compact className="mt-1" />
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 text-right">
+                  <div className="flex flex-wrap items-center gap-1.5 text-right self-end sm:self-center">
                     <Badge
                       variant={
                         t.status === "CALLED" || t.status === "SUMMONED"
@@ -215,23 +219,43 @@ export function StationWaitingQueue({
                         : `Pos #${idx + 1}`}
                     </Badge>
 
-                    {/* Paused Tab Action: Resume / Customer Returned */}
-                    {activeTab === "PAUSED" && onResumeTicket && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => onResumeTicket(t)}
-                        disabled={processingAction}
-                        className="h-7 px-2.5 text-[11px] border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/10 font-bold gap-1"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>Resume</span>
-                      </Button>
+                    {/* Paused Tab Action: Keep & Resume */}
+                    {activeTab === "PAUSED" && (
+                      <div className="flex items-center gap-1.5">
+                        {onToggleDoNotExpire && (
+                          <KeepTicketToggleButton
+                            ticket={t}
+                            loading={processingAction}
+                            onToggle={onToggleDoNotExpire}
+                            compact
+                          />
+                        )}
+                        {onResumeTicket && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onResumeTicket(t)}
+                            disabled={processingAction}
+                            className="min-h-[44px] sm:min-h-[36px] px-2.5 text-[11px] border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/10 font-bold gap-1"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Resume</span>
+                          </Button>
+                        )}
+                      </div>
                     )}
 
-                    {/* Active Tab Actions: Call to Chair & Pause */}
+                    {/* Active Tab Actions: Keep, Transfer, Pause, Call to Chair */}
                     {activeTab === "YOURS" && (t.status === "WAITING" || t.status === "SOFT_BUMPED") && (
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onToggleDoNotExpire && (
+                          <KeepTicketToggleButton
+                            ticket={t}
+                            loading={processingAction}
+                            onToggle={onToggleDoNotExpire}
+                            compact
+                          />
+                        )}
                         {onTransferTicket && (
                           <Button
                             size="sm"

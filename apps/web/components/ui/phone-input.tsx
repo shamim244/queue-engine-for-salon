@@ -35,6 +35,69 @@ export interface PhoneInputProps {
   error?: string | null;
 }
 
+export function parsePhoneWithCountryCode(
+  raw?: string | null,
+  countries: SupportedCountry[] = DEFAULT_COUNTRIES,
+  defaultCountryCode = "+91"
+): { countryCode: string; nationalNumber: string } {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) {
+    return { countryCode: defaultCountryCode, nationalNumber: "" };
+  }
+
+  const sortedCountries = [...countries].sort((a, b) => b.code.length - a.code.length);
+  if (trimmed.startsWith("+")) {
+    for (const c of sortedCountries) {
+      if (trimmed.startsWith(c.code)) {
+        let national = trimmed.slice(c.code.length).replace(/\D/g, "");
+        if (national.length === 11 && national.startsWith("0")) {
+          national = national.slice(1);
+        }
+        return { countryCode: c.code, nationalNumber: national.slice(0, 10) };
+      }
+    }
+    const stripped = trimmed.slice(1).replace(/\D/g, "");
+    const defaultDigits = defaultCountryCode.replace(/\D/g, "");
+    if (defaultDigits && stripped.length === 10 + defaultDigits.length && stripped.startsWith(defaultDigits)) {
+      return { countryCode: defaultCountryCode, nationalNumber: stripped.slice(defaultDigits.length, defaultDigits.length + 10) };
+    }
+    return { countryCode: defaultCountryCode, nationalNumber: stripped.slice(0, 10) };
+  }
+
+  let digits = trimmed.replace(/\D/g, "");
+  const defaultDigits = defaultCountryCode.replace(/\D/g, "");
+  if (defaultDigits && digits.length === 10 + defaultDigits.length && digits.startsWith(defaultDigits)) {
+    return {
+      countryCode: defaultCountryCode,
+      nationalNumber: digits.slice(defaultDigits.length, defaultDigits.length + 10),
+    };
+  }
+  if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  return { countryCode: defaultCountryCode, nationalNumber: digits.slice(0, 10) };
+}
+
+export function extractNationalDigits(
+  raw: string,
+  countryCode = "+91",
+  countries: SupportedCountry[] = DEFAULT_COUNTRIES
+): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("+")) {
+    return parsePhoneWithCountryCode(trimmed, countries, countryCode).nationalNumber;
+  }
+  let digits = trimmed.replace(/\D/g, "");
+  const ccDigits = countryCode.replace(/\D/g, "");
+  if (ccDigits && digits.length === 10 + ccDigits.length && digits.startsWith(ccDigits)) {
+    digits = digits.slice(ccDigits.length);
+  } else if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  return digits.slice(0, 10);
+}
+
 export const PhoneInput = React.forwardRef<HTMLInputElement, PhoneInputProps>(
   (
     {
@@ -54,36 +117,23 @@ export const PhoneInput = React.forwardRef<HTMLInputElement, PhoneInputProps>(
     },
     ref
   ) => {
-    const cleanDigits = (value || "").replace(/\D/g, "").slice(0, 10);
+    const cleanDigits = extractNationalDigits(value || "", countryCode, countries);
     const isComplete = cleanDigits.length === 10;
     const hasInput = cleanDigits.length > 0;
     const isIndian = countryCode === "+91";
     const invalidIndianStart = isIndian && hasInput && !["6", "7", "8", "9"].includes(cleanDigits[0]);
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      let raw = e.target.value;
-
-      // Detect pasted E.164 numbers (e.g. +91 9876543210 or +19876543210)
-      if (raw.startsWith("+")) {
-        for (const c of countries) {
-          if (raw.startsWith(c.code)) {
-            if (onCountryCodeChange) {
-              onCountryCodeChange(c.code);
-            }
-            raw = raw.slice(c.code.length);
-            break;
-          }
+      const raw = e.target.value;
+      if (raw.trim().startsWith("+")) {
+        const parsed = parsePhoneWithCountryCode(raw, countries, countryCode);
+        if (onCountryCodeChange && raw.trim().startsWith(parsed.countryCode)) {
+          onCountryCodeChange(parsed.countryCode);
         }
+        onChange(parsed.nationalNumber);
+        return;
       }
-
-      // Strip non-digits and clamp to exact 10 digits
-      let digits = raw.replace(/\D/g, "");
-      // Strip leading 0 often added in trunk dialing
-      if (digits.length === 11 && digits.startsWith("0")) {
-        digits = digits.slice(1);
-      }
-      const clamped = digits.slice(0, 10);
-      onChange(clamped);
+      onChange(extractNationalDigits(raw, countryCode, countries));
     };
 
     return (

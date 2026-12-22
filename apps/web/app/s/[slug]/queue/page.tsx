@@ -3,18 +3,26 @@
 import React, { useEffect, useState, use, useMemo } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { api, isSalonNotFoundError } from "@/lib/api";
+import { api, getAuthToken, isSalonNotFoundError } from "@/lib/api";
 import type { Salon, Ticket } from "@/lib/api";
 import { useSalonSocket } from "@/lib/use-salon-socket";
 import { useAuth } from "@/lib/auth-context";
 import { SalonNavbar } from "@/components/salon/salon-navbar";
 import { SalonNotFound } from "@/components/salon/salon-not-found";
 import { ConnectionPill } from "@/components/connection-pill";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { extractNationalDigits, parsePhoneWithCountryCode } from "@/components/ui/phone-input";
+import { ArrowLeft, ExternalLink, AlertCircle, RotateCcw } from "lucide-react";
 import {
   calculateQueueLoadMetrics,
   calculatePeopleAhead,
   calculateArrivalWindow,
+  buildTicketQueueUrl,
+  findMatchingActiveTicket,
+  isActiveTicketStatus,
+  resolveConsumerSalonTicket,
   QueuePocketTicket,
   QueueWalkinForm,
   QueueLiveFloor,
@@ -28,6 +36,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
   const { slug } = use(params);
   const searchParams = useSearchParams();
   const preselectedServiceId = searchParams?.get("service") || "";
+  const urlTicketId = searchParams?.get("ticketId") || "";
 
   const { user } = useAuth();
   const [salon, setSalon] = useState<Salon | null>(null);
@@ -35,11 +44,15 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
   const [loading, setLoading] = useState(true);
   const [isNotFound, setIsNotFound] = useState(false);
 
-  // My Ticket (stored locally on this device)
+  // My Ticket (restored via URL, localStorage, authenticated /my-active, or customer phone)
   const [myTicket, setMyTicket] = useState<Ticket | null>(null);
+  const [expiredTicket, setExpiredTicket] = useState<Ticket | null>(null);
+  const myTicketRef = React.useRef<Ticket | null>(null);
+  myTicketRef.current = myTicket;
 
   // Form State
   const [customerName, setCustomerName] = useState("");
+  const [customerCountryCode, setCustomerCountryCode] = useState("+91");
   const [customerPhone, setCustomerPhone] = useState("");
   const [selectedServiceId, setSelectedServiceId] = useState(preselectedServiceId);
   const [selectedStylistId, setSelectedStylistId] = useState<string | null>(null);
@@ -82,15 +95,26 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     setTimeout(() => setToast(null), 4000);
   };
 
-  // Pre-fill user profile if logged in
+  // Pre-fill user profile / saved guest phone cleanly (without truncating +91 numbers)
   useEffect(() => {
     if (user) {
       if (!customerName && (user.fullName || user.username)) {
         setCustomerName(user.fullName || user.username);
       }
       if (!customerPhone && user.phone) {
-        setCustomerPhone(user.phone);
+        const parsed = parsePhoneWithCountryCode(user.phone);
+        setCustomerCountryCode(parsed.countryCode);
+        setCustomerPhone(parsed.nationalNumber);
       }
+    } else if (typeof window !== "undefined" && !customerPhone) {
+      try {
+        const storedPhone = localStorage.getItem("customer_phone");
+        if (storedPhone) {
+          const parsed = parsePhoneWithCountryCode(storedPhone);
+          setCustomerCountryCode(parsed.countryCode);
+          setCustomerPhone(parsed.nationalNumber);
+        }
+      } catch {}
     }
   }, [user]);
 
@@ -227,10 +251,16 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     }
   };
 
+  const getTicketShareUrl = () => {
+    if (typeof window === "undefined") return "";
+    if (!myTicket?.id) return window.location.href;
+    return `${window.location.origin}${buildTicketQueueUrl(slug, myTicket.id)}`;
+  };
+
   const handleCopyTicketLink = () => {
     if (typeof window === "undefined") return;
     try {
-      navigator.clipboard.writeText(window.location.href);
+      navigator.clipboard.writeText(getTicketShareUrl());
       setIsCopied(true);
       showToast("Ticket link copied to clipboard!", "success");
       setTimeout(() => setIsCopied(false), 2500);
@@ -241,7 +271,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
 
   const handleShareWhatsApp = () => {
     if (typeof window === "undefined" || !myTicket) return;
-    const url = window.location.href;
+    const url = getTicketShareUrl();
     const salonName = salon?.name || "Salon";
     const waitInfo = estimatedWaitMin > 0 ? `~${estimatedWaitMin} mins` : "Ready Now!";
     const shareMessage = `💈 Ticket #${myTicket.ticketNumber} at ${salonName}\n👤 Name: ${myTicket.customerName}\n✂️ Service: ${myTicket.serviceName}\n⏱️ Est. Wait: ${waitInfo}\n\nTrack my live queue spot in real time:\n${url}`;
@@ -302,22 +332,43 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
         const tickets = queueRes?.tickets || [];
         setActiveTickets(tickets);
 
-        // Check if user has an active ticket
+        let storedTicketId: string | null = null;
+        let storedPhone: string | null = null;
         if (typeof window !== "undefined") {
-          const storedTicketId = localStorage.getItem(`ticket_${slug}`);
-          if (storedTicketId) {
-            const matching = tickets.find((t) => t.id === storedTicketId);
-            if (matching) {
-              const wasSummoned = matching.status === "CALLED" || matching.status === "SUMMONED";
-              const prevSummoned = myTicket?.status === "CALLED" || myTicket?.status === "SUMMONED";
-              if (wasSummoned && !prevSummoned) {
-                triggerSummonAlert();
-              }
-              setMyTicket(matching);
-            } else if (myTicket && myTicket.id === storedTicketId) {
-              setMyTicket(null);
-              localStorage.removeItem(`ticket_${slug}`);
-            }
+          try {
+            storedTicketId = localStorage.getItem(`ticket_${slug}`);
+            storedPhone = localStorage.getItem("customer_phone");
+          } catch {}
+        }
+
+        const resolved = await resolveConsumerSalonTicket({
+          salonId: currentSalon.id,
+          slug,
+          activeTickets: tickets,
+          urlTicketId: urlTicketId || null,
+          storedTicketId,
+          hasAuth: Boolean(user || getAuthToken()),
+          userPhone: user?.phone,
+          storedPhone,
+          apiQueue: api.queue,
+          storage: typeof window !== "undefined" ? localStorage : null,
+        });
+
+        if (resolved.ticket) {
+          const wasSummoned =
+            resolved.ticket.status === "CALLED" || resolved.ticket.status === "SUMMONED";
+          const prevSummoned =
+            myTicketRef.current?.status === "CALLED" ||
+            myTicketRef.current?.status === "SUMMONED";
+          if (wasSummoned && !prevSummoned) {
+            triggerSummonAlert();
+          }
+          setMyTicket(resolved.ticket);
+          setExpiredTicket(null);
+        } else {
+          setMyTicket(null);
+          if (resolved.expiredTicket) {
+            setExpiredTicket(resolved.expiredTicket);
           }
         }
       }
@@ -332,6 +383,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     setIsNotFound(false);
     setSalon(null);
     setMyTicket(null);
+    setExpiredTicket(null);
     setActiveTickets([]);
     setLoading(true);
 
@@ -351,8 +403,30 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     fetchSalonAndQueue();
   }, [slug]);
 
+  // Re-run ticket restoration if auth session hydrates or URL ?ticketId= changes
+  useEffect(() => {
+    if (salon?.id && !myTicket) {
+      fetchSalonAndQueue();
+    }
+  }, [user?.id, user?.phone, urlTicketId]);
+
   // Real-time WebSocket hook
-  const { isConnected, status, reconnectAttempts } = useSalonSocket(salon?.id, () => {
+  const { isConnected, status, reconnectAttempts } = useSalonSocket(salon?.id, (event) => {
+    if (
+      event.type === "TICKET_EXPIRED" &&
+      event.ticket &&
+      myTicketRef.current &&
+      event.ticket.id === myTicketRef.current.id
+    ) {
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.removeItem(`ticket_${slug}`);
+        } catch {}
+      }
+      setMyTicket(null);
+      setExpiredTicket(event.ticket);
+      showToast(`Ticket #${event.ticket.ticketNumber} has expired.`, "info");
+    }
     fetchSalonAndQueue();
   });
 
@@ -365,7 +439,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     if (!salon?.id) return;
 
     // Check phone requirement for coupon verification & fraud prevention
-    const cleanDigits = customerPhone.replace(/[^0-9]/g, "");
+    const cleanDigits = extractNationalDigits(customerPhone, customerCountryCode);
     if (!cleanDigits || cleanDigits.length < 10) {
       setCouponError("Please enter your 10-digit mobile phone number above to verify coupon eligibility.");
       if (typeof document !== "undefined") {
@@ -378,6 +452,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
       return;
     }
 
+    const fullPhone = `${customerCountryCode}${cleanDigits}`;
     const srv = salon.services?.find((s) => s.id === selectedServiceId) || salon.services?.[0];
     const orderAmt = srv ? srv.basePrice : 150;
 
@@ -389,7 +464,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
         targetType: "SALON_SERVICE",
         orderAmount: orderAmt,
         salonId: salon.id,
-        userId: customerPhone.trim(),
+        userId: fullPhone,
       });
       if (res.valid && res.coupon) {
         setAppliedCoupon(res.coupon);
@@ -456,7 +531,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
 
   // Auto-detect loyalty voucher & customer grooming specs for this salon upon entering 10-digit phone
   useEffect(() => {
-    const digits = customerPhone.replace(/\D/g, "").slice(-10);
+    const digits = extractNationalDigits(customerPhone, customerCountryCode);
     if (digits.length === 10 && salon?.id && !appliedCoupon) {
       api.loyalty
         .getCard(salon.id, digits)
@@ -481,12 +556,41 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
       return;
     }
 
-    if (appliedCoupon) {
-      const cleanDigits = customerPhone.replace(/[^0-9]/g, "");
-      if (!cleanDigits || cleanDigits.length < 10) {
-        showToast("Mobile number is required to claim the coupon discount. Please enter your 10-digit number.", "error");
-        return;
+    const cleanDigits = extractNationalDigits(customerPhone, customerCountryCode);
+    if (customerPhone.trim() && cleanDigits.length !== 10) {
+      showToast("Please enter a valid 10-digit mobile number or leave it blank.", "error");
+      return;
+    }
+    const fullPhone = cleanDigits.length === 10 ? `${customerCountryCode}${cleanDigits}` : undefined;
+
+    if (appliedCoupon && !fullPhone) {
+      showToast("Mobile number is required to claim the coupon discount. Please enter your 10-digit number.", "error");
+      return;
+    }
+
+    // Client-side duplicate active ticket guard
+    const storedTicketId =
+      typeof window !== "undefined" ? localStorage.getItem(`ticket_${slug}`) : null;
+    const existingActive =
+      (myTicketRef.current && isActiveTicketStatus(myTicketRef.current.status)
+        ? myTicketRef.current
+        : null) ||
+      findMatchingActiveTicket(activeTickets, {
+        ticketId: storedTicketId,
+        userPhone: fullPhone || user?.phone,
+      });
+
+    if (existingActive) {
+      setMyTicket(existingActive);
+      setExpiredTicket(null);
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem(`ticket_${slug}`, existingActive.id);
+        } catch {}
+        window.scrollTo({ top: 0, behavior: "smooth" });
       }
+      showToast(`Ticket #${existingActive.ticketNumber} is already active — restored your live pass!`, "info");
+      return;
     }
 
     setSubmitting(true);
@@ -494,7 +598,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
       const resp = await api.queue.checkIn({
         salonSlug: slug,
         customerName: customerName.trim(),
-        customerPhone: customerPhone.trim(),
+        customerPhone: fullPhone,
         serviceId: selectedServiceId,
         stylistId: selectedStylistId,
         couponCode: appliedCoupon?.code || undefined,
@@ -502,15 +606,49 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
 
       if (resp.ticket) {
         setMyTicket(resp.ticket);
+        setExpiredTicket(null);
         if (typeof window !== "undefined") {
-          localStorage.setItem(`ticket_${slug}`, resp.ticket.id);
+          try {
+            localStorage.setItem(`ticket_${slug}`, resp.ticket.id);
+            if (fullPhone) {
+              localStorage.setItem("customer_phone", fullPhone);
+            }
+          } catch {}
           window.scrollTo({ top: 0, behavior: "smooth" });
         }
         showToast(`Joined queue! You are Ticket #${resp.ticket.ticketNumber}`, "success");
         playChime();
         fetchSalonAndQueue();
       }
-    } catch (err) {
+    } catch (err: any) {
+      const isDuplicate =
+        err?.status === 409 || err?.data?.code === "DUPLICATE_ACTIVE_TICKET";
+      if (isDuplicate) {
+        const restored = err?.data?.activeTicket as Ticket | undefined;
+        if (restored?.id) {
+          setMyTicket(restored);
+          setExpiredTicket(null);
+          if (typeof window !== "undefined") {
+            try {
+              localStorage.setItem(`ticket_${slug}`, restored.id);
+            } catch {}
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+          showToast(
+            err?.data?.message ||
+              `You already have active Ticket #${restored.ticketNumber} — restored your live pocket ticket.`,
+            "info"
+          );
+          fetchSalonAndQueue();
+          return;
+        }
+        showToast(
+          err?.data?.message || err?.message || "You already have an active ticket at this salon.",
+          "info"
+        );
+        fetchSalonAndQueue();
+        return;
+      }
       showToast("Failed to join queue: " + (err as Error).message, "error");
     } finally {
       setSubmitting(false);
@@ -692,7 +830,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between selection:bg-amber-500 selection:text-slate-950">
       {/* 1. TOP NAVBAR */}
-      <SalonNavbar slug={slug} salon={salon} user={user} activeRoute="queue" />
+      <SalonNavbar slug={slug} salon={salon} user={user} activeRoute="queue" activeTicket={myTicket} />
 
       {/* 2. TOAST NOTIFICATION */}
       {toast && (
@@ -770,7 +908,47 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
             onOpenCancel={() => setIsCancelConfirmOpen(true)}
             pausingTicket={pausingTicket}
             resumingTicket={resumingTicket}
+            currentTimeMs={currentTimeMs}
           />
+        ) : expiredTicket ? (
+          /* EXPIRED QUEUE TOKEN STATE WITH 1-TAP FRESH REJOIN */
+          <Card className="border-2 border-rose-500/50 bg-gradient-to-b from-slate-900 to-rose-950/20 shadow-2xl">
+            <CardContent className="p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-rose-300">
+                  <AlertCircle className="h-5 w-5 text-rose-400 shrink-0" />
+                  <h2 className="text-xl font-black text-white">Queue Token Expired</h2>
+                </div>
+                <Badge variant="outline" className="bg-rose-500/20 border-rose-500/40 text-rose-300 font-bold text-xs">
+                  EXPIRED
+                </Badge>
+              </div>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Ticket <strong className="text-white">#{expiredTicket.ticketNumber}</strong>
+                {expiredTicket.serviceName ? ` (${expiredTicket.serviceName})` : ""} expired at end of salon business hours and is no longer in the active line.
+              </p>
+              <Button
+                type="button"
+                onClick={() => {
+                  setExpiredTicket(null);
+                  if (typeof window !== "undefined") {
+                    try {
+                      localStorage.removeItem(`ticket_${slug}`);
+                      if (window.location.search.includes("ticketId=")) {
+                        const url = new URL(window.location.href);
+                        url.searchParams.delete("ticketId");
+                        window.history.replaceState({}, "", url.pathname + url.search);
+                      }
+                    } catch {}
+                  }
+                }}
+                className="w-full min-h-[48px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-sm rounded-2xl gap-2 shadow-xl shadow-amber-500/20"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Join Today&apos;s Queue Fresh</span>
+              </Button>
+            </CardContent>
+          </Card>
         ) : (
           /* 5. LIVE WALK-IN CHECK-IN FORM */
           <QueueWalkinForm
@@ -779,6 +957,8 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
             setCustomerName={setCustomerName}
             customerPhone={customerPhone}
             setCustomerPhone={setCustomerPhone}
+            customerCountryCode={customerCountryCode}
+            setCustomerCountryCode={setCustomerCountryCode}
             selectedServiceId={selectedServiceId}
             setSelectedServiceId={setSelectedServiceId}
             selectedStylistId={selectedStylistId}

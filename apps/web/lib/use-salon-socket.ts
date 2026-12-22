@@ -16,8 +16,11 @@ export interface QueueSocketEvent {
     | "TICKET_SOFT_BUMPED"
     | "TICKET_BUMPED"
     | "TICKET_CANCELLED"
+    | "TICKET_EXPIRED"
+    | "TICKET_UPDATED"
     | "QUEUE_UPDATED"
     | "QUEUE_RECALCULATED"
+    | "QUEUE_RESET"
     | "EMERGENCY_HALT"
     | "PONG"
     | "HEARTBEAT_ACK";

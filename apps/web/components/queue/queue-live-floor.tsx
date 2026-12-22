@@ -3,6 +3,7 @@ import type { Ticket } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { maskPhone } from "@/lib/utils";
+import { TicketExpiryBadges } from "./ticket-expiry-controls";
 import { Users } from "lucide-react";
 
 interface QueueLiveFloorProps {
@@ -58,6 +59,7 @@ export function QueueLiveFloor({
                     <div className="truncate">
                       <p className="text-xs font-bold text-white truncate">{t.customerName}</p>
                       <p className="text-[11px] text-slate-400 truncate">{t.serviceName}</p>
+                      <TicketExpiryBadges ticket={t} compact className="mt-1" />
                     </div>
                   </div>
                   <Badge variant="success" className="text-[10px] shrink-0">
@@ -91,7 +93,7 @@ export function QueueLiveFloor({
                       isMe ? "bg-amber-500/10 text-amber-300 font-bold" : "text-slate-300"
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0 truncate">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
                       <span className="font-mono font-bold text-slate-400 shrink-0">#{t.ticketNumber}</span>
                       <span className="font-semibold truncate">
                         {isMe ? `${t.customerName} (You)` : t.customerName || `Guest #${t.ticketNumber}`}
@@ -101,6 +103,7 @@ export function QueueLiveFloor({
                           ({phoneDisplay})
                         </span>
                       )}
+                      <TicketExpiryBadges ticket={t} compact />
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-[11px] text-slate-400">{t.serviceName}</span>

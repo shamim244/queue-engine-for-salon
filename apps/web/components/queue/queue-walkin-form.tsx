@@ -16,6 +16,8 @@ interface QueueWalkinFormProps {
   setCustomerName: (v: string) => void;
   customerPhone: string;
   setCustomerPhone: (v: string) => void;
+  customerCountryCode?: string;
+  setCustomerCountryCode?: (v: string) => void;
   selectedServiceId: string;
   setSelectedServiceId: (v: string) => void;
   selectedStylistId: string | null;
@@ -46,6 +48,8 @@ export function QueueWalkinForm({
   setCustomerName,
   customerPhone,
   setCustomerPhone,
+  customerCountryCode = "+91",
+  setCustomerCountryCode,
   selectedServiceId,
   setSelectedServiceId,
   selectedStylistId,
@@ -105,6 +109,8 @@ export function QueueWalkinForm({
             <PhoneInput
               value={customerPhone}
               onChange={setCustomerPhone}
+              countryCode={customerCountryCode}
+              onCountryCodeChange={setCustomerCountryCode}
               placeholder="9876543210"
               showDigitCounter={true}
             />

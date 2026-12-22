@@ -26,6 +26,7 @@ import {
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 
 export default function OwnerStationPage() {
   const searchParams = useSearchParams();
@@ -40,6 +41,11 @@ export default function OwnerStationPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"ALL" | "APPOINTMENTS" | "WALKINS">("ALL");
   const [actionLoading, setActionLoading] = useState(false);
+  const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
+  const showToast = (message: string, type: "success" | "error" | "info" = "info") => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
+  };
 
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -205,6 +211,25 @@ export default function OwnerStationPage() {
     }
   };
 
+  const handleToggleDoNotExpire = async (ticket: Ticket) => {
+    setActionLoading(true);
+    try {
+      const nextKeep = !ticket.doNotExpire;
+      await api.queue.toggleDoNotExpire(ticket.id, nextKeep);
+      showToast(
+        nextKeep
+          ? `Ticket #${ticket.ticketNumber} kept for tomorrow (no expiry).`
+          : `Ticket #${ticket.ticketNumber} restored to same-day expiry.`,
+        "success"
+      );
+      await fetchData();
+    } catch (err: any) {
+      showToast(err?.message || "Failed to update expiry lock", "error");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
@@ -215,6 +240,19 @@ export default function OwnerStationPage() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-white pb-20 p-4 sm:p-6 space-y-6 max-w-7xl mx-auto">
+      {toast && (
+        <div
+          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-2xl border text-xs font-semibold shadow-2xl ${
+            toast.type === "success"
+              ? "bg-emerald-950 border-emerald-500/50 text-emerald-200"
+              : toast.type === "error"
+              ? "bg-rose-950 border-rose-500/50 text-rose-200"
+              : "bg-slate-900 border-slate-700 text-slate-200"
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
       {/* Top Station Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-slate-900 border border-slate-800 p-4 rounded-3xl shadow-xl">
         <div className="flex items-center gap-3">
@@ -279,6 +317,7 @@ export default function OwnerStationPage() {
                       {currentlyServing.customerName}
                     </h3>
                     <p className="text-xs text-slate-400">{currentlyServing.serviceName}</p>
+                    <TicketExpiryBadges ticket={currentlyServing} showExpiryTime={true} compact className="mt-1.5" />
                   </div>
 
                   <div className="rounded-2xl bg-slate-950 p-4 border border-slate-800 flex items-center justify-between text-xs">
@@ -500,7 +539,7 @@ export default function OwnerStationPage() {
                       className="rounded-2xl border border-slate-800 bg-slate-950 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-slate-700 transition-all"
                     >
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Badge variant="outline" className="border-slate-700 text-slate-300 text-[10px]">
                             WALK-IN #{ticket.ticketNumber}
                           </Badge>
@@ -512,9 +551,16 @@ export default function OwnerStationPage() {
                         <p className="text-xs text-slate-400">
                           {ticket.serviceName} ({ticket.totalDurationMinutes}m)
                         </p>
+                        <TicketExpiryBadges ticket={ticket} showExpiryTime={true} compact />
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <KeepTicketToggleButton
+                          ticket={ticket}
+                          loading={actionLoading}
+                          onToggle={handleToggleDoNotExpire}
+                          compact
+                        />
                         <Button
                           type="button"
                           size="sm"

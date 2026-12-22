@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, use } from "react";
 import Link from "next/link";
-import { api, isSalonNotFoundError } from "@/lib/api";
+import { api, getAuthToken, isSalonNotFoundError } from "@/lib/api";
 import type { Salon, Ticket } from "@/lib/api";
 import { useSalonSocket } from "@/lib/socket";
 import { useAuth } from "@/lib/auth-context";
@@ -11,6 +11,12 @@ import { SalonNotFound } from "@/components/salon/salon-not-found";
 import { SalonServicesList } from "@/components/salon/salon-services-list";
 import { SalonStylists } from "@/components/salon/salon-stylists";
 import { SalonReviews } from "@/components/salon/salon-reviews";
+import {
+  buildTicketQueueUrl,
+  findMatchingActiveTicket,
+  isActiveTicketStatus,
+  TicketExpiryBadges,
+} from "@/components/queue";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -42,6 +48,7 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
 
   const [salon, setSalon] = useState<Salon | null>(null);
   const [activeTickets, setActiveTickets] = useState<Ticket[]>([]);
+  const [myActiveTicket, setMyActiveTicket] = useState<Ticket | null>(null);
   const [appointmentPolicy, setAppointmentPolicy] = useState<{ enabled: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [isNotFound, setIsNotFound] = useState(false);
@@ -80,14 +87,47 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
       }
 
       if (currentSalon?.id) {
-        const [queueRes, policyRes] = await Promise.all([
-          api.queue.getActive(currentSalon.id).catch(() => ({ tickets: [] })),
+        const hasAuth = Boolean(user || getAuthToken());
+        const [queueRes, policyRes, myActiveRes] = await Promise.all([
+          api.queue.getActive(currentSalon.id).then((r) => ({ ok: true, tickets: r.tickets || [] })).catch(() => ({ ok: false, tickets: [] as Ticket[] })),
           api.appointments.getPolicy(slug).catch(() => null),
+          hasAuth
+            ? api.queue.getMyActive({ salonId: currentSalon.id, slug }).catch(() => null)
+            : Promise.resolve(null),
         ]);
-        setActiveTickets(queueRes.tickets || []);
+        const tickets = queueRes.tickets;
+        setActiveTickets(tickets);
         if (policyRes?.policy) {
           setAppointmentPolicy(policyRes.policy);
         }
+
+        let detectedTicket: Ticket | null = null;
+        if (myActiveRes?.activeTicketForSalon && isActiveTicketStatus(myActiveRes.activeTicketForSalon.status)) {
+          detectedTicket = myActiveRes.activeTicketForSalon;
+        }
+        if (!detectedTicket && typeof window !== "undefined") {
+          let storedTicketId: string | null = null;
+          let storedPhone: string | null = null;
+          try {
+            storedTicketId = localStorage.getItem(`ticket_${slug}`);
+            storedPhone = localStorage.getItem("customer_phone");
+          } catch {}
+          detectedTicket = findMatchingActiveTicket(tickets, {
+            ticketId: storedTicketId,
+            userPhone: user?.phone || storedPhone,
+          });
+          if (!detectedTicket && queueRes.ok && storedTicketId) {
+            try {
+              localStorage.removeItem(`ticket_${slug}`);
+            } catch {}
+          }
+        }
+        if (detectedTicket && typeof window !== "undefined") {
+          try {
+            localStorage.setItem(`ticket_${slug}`, detectedTicket.id);
+          } catch {}
+        }
+        setMyActiveTicket(detectedTicket);
       }
     } catch (err: any) {
       if (typeof window !== "undefined" && localStorage.getItem(`salon_cache_${slug}`)) {
@@ -104,6 +144,7 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
     setIsNotFound(false);
     setSalon(null);
     setActiveTickets([]);
+    setMyActiveTicket(null);
     setAppointmentPolicy(null);
     setLoading(true);
 
@@ -119,6 +160,12 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
     }
     fetchSalonAndQueue();
   }, [slug]);
+
+  useEffect(() => {
+    if (salon?.id && user) {
+      fetchSalonAndQueue();
+    }
+  }, [user?.id, user?.phone]);
 
   // Real-time WebSocket hook
   useSalonSocket(salon?.id, () => {
@@ -140,10 +187,47 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between selection:bg-amber-500 selection:text-slate-950 scroll-smooth">
       {/* 1. TOP NAVBAR (Clean, modular, flat links, no enclosed container box) */}
-      <SalonNavbar slug={slug} salon={salon} user={user} activeRoute="home" />
+      <SalonNavbar slug={slug} salon={salon} user={user} activeRoute="home" activeTicket={myActiveTicket} />
 
       {/* 2. MAIN STOREFRONT CONTENT */}
       <main className="max-w-6xl mx-auto w-full px-4 sm:px-8 py-6 sm:py-8 space-y-8 sm:space-y-12 flex-1">
+        {/* ACTIVE LIVE POCKET TICKET BANNER */}
+        {myActiveTicket && (
+          <div className="rounded-2xl bg-gradient-to-r from-emerald-500/20 via-amber-500/15 to-slate-900 border-2 border-emerald-500/50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl shadow-emerald-500/10 animate-in fade-in duration-300">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-ping" />
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-300">
+                  Active Queue Pass · #{myActiveTicket.ticketNumber}
+                </span>
+                <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-200 font-bold">
+                  {myActiveTicket.status === "CALLED" || myActiveTicket.status === "SUMMONED"
+                    ? "CHAIR READY"
+                    : myActiveTicket.status === "IN_CHAIR" || myActiveTicket.status === "IN_SERVICE"
+                    ? "IN CHAIR"
+                    : myActiveTicket.status === "PAUSED"
+                    ? "PAUSED"
+                    : "WAITING"}
+                </Badge>
+              </div>
+              <p className="text-sm font-bold text-white">
+                {myActiveTicket.serviceName || "Salon Queue"} ·{" "}
+                <span className="text-amber-300">
+                  Est. wait ~{myActiveTicket.estimatedWaitMinutes || 5} mins
+                </span>
+              </p>
+              <TicketExpiryBadges ticket={myActiveTicket} showExpiryTime={true} compact />
+            </div>
+
+            <Link
+              href={buildTicketQueueUrl(slug, myActiveTicket.id)}
+              className="min-h-[48px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-amber-400 hover:from-emerald-300 hover:to-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 shrink-0 active:scale-95 transition-all"
+            >
+              <span>View Your Live Pocket Ticket #{myActiveTicket.ticketNumber}</span>
+              <ChevronRight className="h-4 w-4" />
+            </Link>
+          </div>
+        )}
         {/* TOP ANNOUNCEMENT BANNER */}
         {salon?.announcementActive && salon?.announcement && (
           <div className="rounded-2xl bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-amber-950/20 border border-amber-500/40 p-3.5 sm:p-4 flex items-center gap-3 text-amber-200 text-sm shadow-xl shadow-amber-500/5 animate-in fade-in duration-300">
@@ -262,13 +346,23 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
 
               {/* High-Converting Dual Action CTAs (min-height 50px for thumbs) */}
               <div className="space-y-2.5">
-                <Link
-                  href={`/s/${slug}/queue`}
-                  className="w-full min-h-[50px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-amber-500/20 flex items-center justify-center gap-2 active:scale-98 transition-transform"
-                >
-                  <Zap className="h-4 w-4 fill-slate-950" />
-                  <span>Join Live Queue Now</span>
-                </Link>
+                {myActiveTicket ? (
+                  <Link
+                    href={buildTicketQueueUrl(slug, myActiveTicket.id)}
+                    className="w-full min-h-[50px] bg-gradient-to-r from-emerald-400 to-amber-400 hover:from-emerald-300 hover:to-amber-300 text-slate-950 font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-emerald-500/20 flex items-center justify-center gap-2 active:scale-98 transition-transform px-3 text-center"
+                  >
+                    <Zap className="h-4 w-4 fill-slate-950 shrink-0" />
+                    <span>View Your Live Pocket Ticket #{myActiveTicket.ticketNumber}</span>
+                  </Link>
+                ) : (
+                  <Link
+                    href={`/s/${slug}/queue`}
+                    className="w-full min-h-[50px] bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-sm sm:text-base rounded-2xl shadow-xl shadow-amber-500/20 flex items-center justify-center gap-2 active:scale-98 transition-transform"
+                  >
+                    <Zap className="h-4 w-4 fill-slate-950" />
+                    <span>Join Live Queue Now</span>
+                  </Link>
+                )}
 
                 {appointmentPolicy?.enabled !== false && (
                   <Link
@@ -315,10 +409,14 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
               Arriving now? Take a virtual ticket, relax nearby or in our lounge, and get a WhatsApp alert right before your turn.
             </p>
             <Link
-              href={`/s/${slug}/queue`}
+              href={myActiveTicket ? buildTicketQueueUrl(slug, myActiveTicket.id) : `/s/${slug}/queue`}
               className="inline-flex items-center gap-1 text-xs font-bold text-amber-400 hover:text-amber-300 pt-1"
             >
-              <span>Join live line (~{totalWaitMinutes}m wait)</span>
+              <span>
+                {myActiveTicket
+                  ? `View your live ticket #${myActiveTicket.ticketNumber}`
+                  : `Join live line (~${totalWaitMinutes}m wait)`}
+              </span>
               <ChevronRight className="h-3.5 w-3.5" />
             </Link>
           </div>

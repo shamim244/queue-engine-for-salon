@@ -167,6 +167,25 @@ function OwnerDashboardContent() {
     }
   };
 
+  const handleToggleDoNotExpire = async (ticket: Ticket) => {
+    setActionLoadingId(ticket.id);
+    try {
+      const nextKeep = !ticket.doNotExpire;
+      await api.queue.toggleDoNotExpire(ticket.id, nextKeep);
+      showToast(
+        nextKeep
+          ? `Ticket #${ticket.ticketNumber} kept for tomorrow (will not expire).`
+          : `Ticket #${ticket.ticketNumber} restored to same-day expiry.`,
+        "success"
+      );
+      await refreshData();
+    } catch (err: any) {
+      showToast("Failed to update expiry lock: " + (err.message || "Unknown error"), "error");
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   const waitingTickets = activeTickets.filter((t) => t.status === "WAITING" || t.status === "SOFT_BUMPED");
   const inServiceTickets = activeTickets.filter((t) => t.status === "IN_CHAIR" || t.status === "IN_SERVICE");
   const summonedTickets = activeTickets.filter((t) => t.status === "SUMMONED" || t.status === "CALLED");
@@ -340,6 +359,7 @@ function OwnerDashboardContent() {
             onOpenSeatModal={(t) => setSeatTicket(t)}
             onSummon={handleSummonTicket}
             onSoftBump={handleSoftBump}
+            onToggleDoNotExpire={handleToggleDoNotExpire}
             onRequestCancel={(t) => setCancelTargetTicket(t)}
             onOpenQuickAdd={() => setIsQuickAddOpen(true)}
           />

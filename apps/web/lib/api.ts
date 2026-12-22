@@ -457,6 +457,7 @@ export interface Ticket {
     | "COMPLETED"
     | "CANCELLED"
     | "NO_SHOW"
+    | "EXPIRED"
     | "SUMMONED"
     | "IN_CHAIR"
     | "SOFT_BUMPED"
@@ -468,6 +469,16 @@ export interface Ticket {
   calledAt?: string | null;
   seatedAt?: string | null;
   completedAt?: string | null;
+  expiresAt?: string | null;
+  expiredAt?: string | null;
+  doNotExpire?: boolean;
+  doNotExpireBy?: string | null;
+  doNotExpireAt?: string | null;
+  doNotExpireReason?: string | null;
+  carryOverCount?: number;
+  salonDate?: string | null;
+  appointmentId?: string | null;
+  isMine?: boolean;
   totalPrice?: number;
   totalDurationMinutes?: number;
   selectedAddOns?: Array<{ id: string; name: string; price: number; durationMinutes: number }>;
@@ -1245,6 +1256,27 @@ export const api = {
     getActive: (salonId: string) =>
       request<{ count: number; tickets: Ticket[] }>(`/api/queue/active/${salonId}`),
 
+    getMyActive: (params?: { salonId?: string; slug?: string }) => {
+      const query = new URLSearchParams();
+      if (params?.salonId) query.set("salonId", params.salonId);
+      if (params?.slug) query.set("slug", params.slug);
+      const qs = query.toString();
+      return request<{
+        success: boolean;
+        activeTickets: Ticket[];
+        activeTicketForSalon: Ticket | null;
+      }>(`/api/queue/my-active${qs ? `?${qs}` : ""}`);
+    },
+
+    toggleDoNotExpire: (ticketId: string, doNotExpire: boolean, reason?: string) =>
+      request<{ success: boolean; ticket: Ticket; message?: string }>(
+        `/api/queue/ticket/${encodeURIComponent(ticketId)}/do-not-expire`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ doNotExpire, ...(reason !== undefined ? { reason } : {}) }),
+        }
+      ),
+
     getStaffReport: (
       salonId: string,
       stylistId?: string,
@@ -1387,6 +1419,7 @@ export const api = {
         success: boolean;
         phone: string;
         activeTicket: Ticket | null;
+        activeTickets?: Ticket[];
         history: Ticket[];
         totalVisits: number;
         stampsCount: number;

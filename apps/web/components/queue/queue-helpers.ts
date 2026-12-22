@@ -1,4 +1,269 @@
 import type { Stylist, Ticket } from "@/lib/api";
+import { parseTimestampMs } from "@/lib/utils";
+
+export const TERMINAL_TICKET_STATUSES = ["COMPLETED", "CANCELLED", "NO_SHOW", "EXPIRED"] as const;
+export const ACTIVE_TICKET_STATUSES = [
+  "WAITING",
+  "SUMMONED",
+  "CALLED",
+  "IN_CHAIR",
+  "IN_SERVICE",
+  "SOFT_BUMPED",
+  "PAUSED",
+] as const;
+
+export function isTerminalTicketStatus(status?: string | null): boolean {
+  return Boolean(status && (TERMINAL_TICKET_STATUSES as readonly string[]).includes(status));
+}
+
+export function isActiveTicketStatus(status?: string | null): boolean {
+  return Boolean(status && (ACTIVE_TICKET_STATUSES as readonly string[]).includes(status));
+}
+
+export function buildTicketQueueUrl(slug: string, ticketId?: string | null): string {
+  const safeSlug = encodeURIComponent(slug);
+  if (ticketId) {
+    return `/s/${safeSlug}/queue?ticketId=${encodeURIComponent(ticketId)}`;
+  }
+  return `/s/${safeSlug}/queue`;
+}
+
+export function normalizeLast10Digits(phone?: string | null): string {
+  if (!phone || phone.includes("*")) return "";
+  const digits = phone.replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : "";
+}
+
+export function findMatchingActiveTicket(
+  tickets: Ticket[],
+  opts: { ticketId?: string | null; userPhone?: string | null }
+): Ticket | null {
+  const activeOnly = (tickets || []).filter((t) => isActiveTicketStatus(t.status));
+  if (opts.ticketId) {
+    const byId = activeOnly.find((t) => t.id === opts.ticketId);
+    if (byId) return byId;
+  }
+  const byMine = activeOnly.find((t) => t.isMine === true);
+  if (byMine) return byMine;
+
+  const targetLast10 = normalizeLast10Digits(opts.userPhone);
+  if (targetLast10) {
+    const byPhone = activeOnly.find((t) => normalizeLast10Digits(t.customerPhone) === targetLast10);
+    if (byPhone) return byPhone;
+  }
+  return null;
+}
+
+export interface TicketExpiryInfo {
+  isPinned: boolean;
+  isCarriedOver: boolean;
+  carryOverCount: number;
+  isExpired: boolean;
+  isUrgent: boolean;
+  expiresAtMs: number | null;
+  formattedExpiryTime: string | null;
+  countdownLabel: string | null;
+}
+
+export function getTicketExpiryInfo(
+  ticket: Partial<Ticket> | null | undefined,
+  nowMs: number = Date.now()
+): TicketExpiryInfo {
+  const isPinned = Boolean(ticket?.doNotExpire);
+  const carryOverCount = Number(ticket?.carryOverCount || 0);
+  const isCarriedOver = carryOverCount > 0;
+  const parsedExpiry = parseTimestampMs(ticket?.expiresAt);
+  const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : null;
+  const isExpired =
+    ticket?.status === "EXPIRED" || (!isPinned && expiresAtMs !== null && expiresAtMs <= nowMs);
+
+  let formattedExpiryTime: string | null = null;
+  let countdownLabel: string | null = null;
+  let isUrgent = false;
+
+  if (expiresAtMs !== null) {
+    formattedExpiryTime = `${new Date(expiresAtMs)
+      .toLocaleTimeString("en-IN", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+        timeZone: "Asia/Kolkata",
+      })
+      .replace(/\s+/g, " ")
+      .toUpperCase()} IST`;
+
+    if (!isPinned && !isExpired) {
+      const diffMs = expiresAtMs - nowMs;
+      isUrgent = diffMs <= 60 * 60 * 1000;
+      if (diffMs < 60 * 1000) {
+        countdownLabel = "<1m left";
+      } else {
+        const totalMins = Math.ceil(diffMs / 60000);
+        if (totalMins < 60) {
+          countdownLabel = `${totalMins}m left`;
+        } else {
+          const hrs = Math.floor(totalMins / 60);
+          const mins = totalMins % 60;
+          countdownLabel = mins > 0 ? `${hrs}h ${mins}m left` : `${hrs}h left`;
+        }
+      }
+    }
+  }
+
+  return {
+    isPinned,
+    isCarriedOver,
+    carryOverCount,
+    isExpired,
+    isUrgent,
+    expiresAtMs,
+    formattedExpiryTime,
+    countdownLabel,
+  };
+}
+
+export async function resolveConsumerSalonTicket(params: {
+  salonId: string;
+  slug: string;
+  activeTickets: Ticket[];
+  urlTicketId?: string | null;
+  storedTicketId?: string | null;
+  hasAuth?: boolean;
+  userPhone?: string | null;
+  storedPhone?: string | null;
+  apiQueue: {
+    getTicket: (id: string) => Promise<Ticket>;
+    getMyActive: (q: {
+      salonId?: string;
+      slug?: string;
+    }) => Promise<{ success: boolean; activeTickets: Ticket[]; activeTicketForSalon: Ticket | null }>;
+    getCustomerTickets: (phone: string) => Promise<{
+      success: boolean;
+      activeTicket: Ticket | null;
+      activeTickets?: Ticket[];
+    }>;
+  };
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
+}): Promise<{ ticket: Ticket | null; expiredTicket: Ticket | null }> {
+  const {
+    salonId,
+    slug,
+    activeTickets,
+    urlTicketId,
+    storedTicketId,
+    hasAuth = false,
+    userPhone,
+    storedPhone,
+    apiQueue,
+    storage,
+  } = params;
+
+  const storageKey = `ticket_${slug}`;
+  const persistTicket = (ticket: Ticket) => {
+    try {
+      storage?.setItem(storageKey, ticket.id);
+    } catch {}
+    return { ticket, expiredTicket: null };
+  };
+
+  let expiredCandidate: Ticket | null = null;
+
+  // (a) URL ?ticketId= parameter
+  if (urlTicketId) {
+    const activeMatch = activeTickets.find(
+      (t) => t.id === urlTicketId && isActiveTicketStatus(t.status)
+    );
+    if (activeMatch) return persistTicket(activeMatch);
+
+    const fetched = await apiQueue.getTicket(urlTicketId).catch(() => null);
+    if (fetched && fetched.salonId === salonId) {
+      if (isActiveTicketStatus(fetched.status)) {
+        return persistTicket(fetched);
+      }
+      if (storedTicketId === urlTicketId) {
+        try {
+          storage?.removeItem(storageKey);
+        } catch {}
+      }
+      if (fetched.status === "EXPIRED") {
+        expiredCandidate = fetched;
+      }
+    }
+  }
+
+  // (b) localStorage ticket_${slug}
+  if (storedTicketId && storedTicketId !== urlTicketId) {
+    const activeMatch = activeTickets.find(
+      (t) => t.id === storedTicketId && isActiveTicketStatus(t.status)
+    );
+    if (activeMatch) return persistTicket(activeMatch);
+
+    const fetched = await apiQueue.getTicket(storedTicketId).catch(() => null);
+    if (fetched && fetched.salonId === salonId) {
+      if (isActiveTicketStatus(fetched.status)) {
+        return persistTicket(fetched);
+      }
+      try {
+        storage?.removeItem(storageKey);
+      } catch {}
+      if (fetched.status === "EXPIRED" && !expiredCandidate) {
+        expiredCandidate = fetched;
+      }
+    } else {
+      try {
+        storage?.removeItem(storageKey);
+      } catch {}
+    }
+  }
+
+  // (c) Authenticated api.queue.getMyActive({ salonId, slug })
+  if (hasAuth) {
+    const mineInFloor = activeTickets.find(
+      (t) => t.isMine === true && isActiveTicketStatus(t.status)
+    );
+    if (mineInFloor) return persistTicket(mineInFloor);
+
+    const myActiveRes = await apiQueue.getMyActive({ salonId, slug }).catch(() => null);
+    const matched =
+      myActiveRes?.activeTicketForSalon ||
+      myActiveRes?.activeTickets?.find(
+        (t) => t.salonId === salonId && isActiveTicketStatus(t.status)
+      ) ||
+      null;
+    if (matched && isActiveTicketStatus(matched.status)) {
+      return persistTicket(matched);
+    }
+  }
+
+  // (d) user.phone or localStorage('customer_phone') -> api.queue.getCustomerTickets(phone) fallback
+  const candidatePhone = (userPhone || storedPhone || "").trim();
+  const floorPhoneMatch = findMatchingActiveTicket(activeTickets, { userPhone: candidatePhone });
+  if (floorPhoneMatch) return persistTicket(floorPhoneMatch);
+
+  if (normalizeLast10Digits(candidatePhone)) {
+    const custRes = await apiQueue.getCustomerTickets(candidatePhone).catch(() => null);
+    const listMatch =
+      custRes?.activeTickets?.find(
+        (t) => t.salonId === salonId && isActiveTicketStatus(t.status)
+      ) ||
+      (custRes?.activeTicket &&
+      custRes.activeTicket.salonId === salonId &&
+      isActiveTicketStatus(custRes.activeTicket.status)
+        ? custRes.activeTicket
+        : null);
+    if (listMatch) return persistTicket(listMatch);
+
+    if (
+      !expiredCandidate &&
+      custRes?.activeTicket?.salonId === salonId &&
+      custRes.activeTicket.status === "EXPIRED"
+    ) {
+      expiredCandidate = custRes.activeTicket;
+    }
+  }
+
+  return { ticket: null, expiredTicket: expiredCandidate };
+}
 
 export interface StylistQueueMetric {
   waitingCount: number;

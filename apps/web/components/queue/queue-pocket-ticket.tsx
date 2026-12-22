@@ -4,6 +4,7 @@ import { Card, CardHeader, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LiveServiceTimer } from "@/components/live-service-timer";
+import { getTicketExpiryInfo } from "./queue-helpers";
 import { maskPhone } from "@/lib/utils";
 import {
   Volume2,
@@ -19,6 +20,8 @@ import {
   Copy,
   Check,
   Sun,
+  Bookmark,
+  History,
 } from "lucide-react";
 
 interface QueuePocketTicketProps {
@@ -51,6 +54,7 @@ interface QueuePocketTicketProps {
   onOpenCancel: () => void;
   pausingTicket: boolean;
   resumingTicket: boolean;
+  currentTimeMs?: number;
 }
 
 export function QueuePocketTicket({
@@ -78,11 +82,13 @@ export function QueuePocketTicket({
   onOpenCancel,
   pausingTicket,
   resumingTicket,
+  currentTimeMs,
 }: QueuePocketTicketProps) {
   const isSummoned = myTicket.status === "CALLED" || myTicket.status === "SUMMONED";
   const isInChair = myTicket.status === "IN_SERVICE" || myTicket.status === "IN_CHAIR";
   const isPaused = myTicket.status === "PAUSED";
   const phoneDisplay = maskPhone(myTicket.customerPhone);
+  const expiryInfo = getTicketExpiryInfo(myTicket, currentTimeMs);
 
   return (
     <Card className="border-2 border-amber-500/60 bg-gradient-to-b from-slate-900 to-slate-950 shadow-2xl shadow-amber-500/10">
@@ -123,6 +129,39 @@ export function QueuePocketTicket({
                 <span className="text-slate-400 font-normal"> ({phoneDisplay})</span>
               )}
             </p>
+            {(expiryInfo.isCarriedOver || expiryInfo.isPinned || (expiryInfo.formattedExpiryTime && !expiryInfo.isExpired)) && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                {expiryInfo.isCarriedOver && (
+                  <Badge variant="outline" className="bg-indigo-500/15 border-indigo-500/40 text-indigo-300 font-bold text-[10px] px-2 py-0.5 gap-1">
+                    <History className="h-3 w-3 shrink-0" />
+                    <span>{expiryInfo.carryOverCount > 1 ? `Carried Over ×${expiryInfo.carryOverCount}` : "Carried Over"}</span>
+                  </Badge>
+                )}
+                {expiryInfo.isPinned ? (
+                  <Badge variant="outline" className="bg-emerald-500/15 border-emerald-500/40 text-emerald-300 font-bold text-[10px] px-2 py-0.5 gap-1">
+                    <Bookmark className="h-3 w-3 shrink-0" />
+                    <span>Kept for Tomorrow · No Expiry</span>
+                  </Badge>
+                ) : (
+                  expiryInfo.formattedExpiryTime &&
+                  !expiryInfo.isExpired && (
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] font-semibold px-2 py-0.5 gap-1 ${
+                        expiryInfo.isUrgent
+                          ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                          : "bg-slate-900 border-slate-700 text-slate-300"
+                      }`}
+                    >
+                      <Clock className="h-3 w-3 shrink-0" />
+                      <span>
+                        {`Expires at ${expiryInfo.formattedExpiryTime}${expiryInfo.countdownLabel ? ` · ${expiryInfo.countdownLabel}` : ""}`}
+                      </span>
+                    </Badge>
+                  )
+                )}
+              </div>
+            )}
           </div>
           <div className="text-right">
             <span className="text-xs text-slate-500 block">Service &amp; Bill</span>

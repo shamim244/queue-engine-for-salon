@@ -1,7 +1,12 @@
 import { describe, it, expect, mock } from "bun:test";
 import React from "react";
 import { renderToString } from "react-dom/server";
-import { PhoneInput, DEFAULT_COUNTRIES } from "../components/ui/phone-input";
+import {
+  PhoneInput,
+  DEFAULT_COUNTRIES,
+  parsePhoneWithCountryCode,
+} from "../components/ui/phone-input";
+import { QueueWalkinForm } from "../components/queue/queue-walkin-form";
 import { validateOnboardingForm } from "../lib/onboarding";
 
 describe("PhoneInput Component & Real-Time Input Validation", () => {
@@ -139,5 +144,85 @@ describe("PhoneInput Component & Real-Time Input Validation", () => {
     } as any);
     expect(longPhone.isValid).toBe(false);
     expect(longPhone.errors.phone).toContain("exact 10-digit");
+  });
+
+  it("parses full E.164 phone numbers cleanly without truncating trailing national digits", () => {
+    expect(parsePhoneWithCountryCode("+917761015544")).toEqual({
+      countryCode: "+91",
+      nationalNumber: "7761015544",
+    });
+    expect(parsePhoneWithCountryCode("+44 7700900123")).toEqual({
+      countryCode: "+44",
+      nationalNumber: "7700900123",
+    });
+    expect(parsePhoneWithCountryCode("917761015544")).toEqual({
+      countryCode: "+91",
+      nationalNumber: "7761015544",
+    });
+    expect(parsePhoneWithCountryCode("09876543210")).toEqual({
+      countryCode: "+91",
+      nationalNumber: "9876543210",
+    });
+  });
+
+  it("renders +917761015544 prefill inside PhoneInput and QueueWalkinForm without dropping trailing 44", () => {
+    const rawPhoneHtml = renderToString(
+      <PhoneInput
+        value="+917761015544"
+        onChange={() => {}}
+        countryCode="+91"
+        showDigitCounter={true}
+      />
+    );
+    const phoneHtml = rawPhoneHtml.replace(/<!--.*?-->/g, "");
+    expect(phoneHtml).toContain('value="7761015544"');
+    expect(phoneHtml).not.toContain('value="9177610155"');
+    expect(phoneHtml).toContain("10/10 ✓");
+
+    const formHtml = renderToString(
+      <QueueWalkinForm
+        salon={{
+          id: "salon-royal",
+          name: "Royal Cuts",
+          slug: "royal",
+          phone: "+919876543210",
+          currency: "INR",
+          countryCode: "+91",
+          stylists: [],
+          services: [
+            {
+              id: "srv-1",
+              salonId: "salon-royal",
+              name: "Haircut",
+              basePrice: 150,
+              estimatedDurationMinutes: 20,
+              pricingType: "FIXED",
+              isAddOn: false,
+            },
+          ],
+        }}
+        customerName="Shamim"
+        setCustomerName={() => {}}
+        customerPhone="7700900123"
+        setCustomerPhone={() => {}}
+        customerCountryCode="+44"
+        setCustomerCountryCode={() => {}}
+        selectedServiceId="srv-1"
+        setSelectedServiceId={() => {}}
+        selectedStylistId={null}
+        setSelectedStylistId={() => {}}
+        queueLoadMetrics={{
+          activeChairs: 1,
+          freeChairs: 1,
+          totalWaiting: 0,
+          automated: { waitingCount: 0, estWaitMin: 0, freeChairs: 1 },
+          byStylist: {},
+        }}
+        submitting={false}
+        onSubmit={() => {}}
+      />
+    );
+    expect(formHtml).toContain('value="7700900123"');
+    expect(formHtml).toContain("+44");
   });
 });

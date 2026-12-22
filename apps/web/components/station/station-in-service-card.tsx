@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { LiveServiceTimer } from "@/components/live-service-timer";
 import { StationActionDrawer } from "@/components/station/station-action-drawer";
 import { formatCurrency, maskPhone } from "@/lib/utils";
+import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 import { CheckCircle2, Sparkles, HeartHandshake, ShieldCheck, FileText, ArrowRightLeft } from "lucide-react";
 
 interface StationInServiceCardProps {
@@ -20,6 +21,7 @@ interface StationInServiceCardProps {
   onProceedToCheckout: () => void;
   onOpenAddServices?: () => void;
   onTransferChair?: () => void;
+  onToggleDoNotExpire?: (ticket: Ticket) => void;
 }
 
 export function StationInServiceCard({
@@ -34,6 +36,7 @@ export function StationInServiceCard({
   onProceedToCheckout,
   onOpenAddServices,
   onTransferChair,
+  onToggleDoNotExpire,
 }: StationInServiceCardProps) {
   const startedTime =
     (currentlyServing as any).startedTime ||
@@ -102,16 +105,27 @@ export function StationInServiceCard({
                 </span>
               )}
             </div>
+            <TicketExpiryBadges ticket={currentlyServing} showExpiryTime={true} className="mt-1.5" />
           </div>
         </div>
 
-        <div className="text-right sm:border-l sm:border-slate-800 sm:pl-4 min-w-[140px]">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            {currentlyServing.serviceName || "Haircut Service"}
-          </span>
-          <div className="text-xl font-black text-emerald-400">
-            {formatCurrency(currentTotal)}
+        <div className="text-right sm:border-l sm:border-slate-800 sm:pl-4 min-w-[140px] space-y-2">
+          <div>
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              {currentlyServing.serviceName || "Haircut Service"}
+            </span>
+            <div className="text-xl font-black text-emerald-400">
+              {formatCurrency(currentTotal)}
+            </div>
           </div>
+          {onToggleDoNotExpire && (
+            <KeepTicketToggleButton
+              ticket={currentlyServing}
+              loading={processingAction}
+              onToggle={onToggleDoNotExpire}
+              compact
+            />
+          )}
         </div>
       </div>
 

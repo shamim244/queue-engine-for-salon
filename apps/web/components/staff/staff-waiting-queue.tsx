@@ -6,6 +6,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { triggerHaptic } from "@/lib/haptics";
+import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 import { Users } from "lucide-react";
 
 interface StaffWaitingQueueProps {
@@ -13,6 +14,7 @@ interface StaffWaitingQueueProps {
   actionLoading: boolean;
   hasInChairTicket: boolean;
   onStartService: (ticketId: string) => void;
+  onToggleDoNotExpire?: (ticket: Ticket) => void;
 }
 
 export function StaffWaitingQueue({
@@ -20,6 +22,7 @@ export function StaffWaitingQueue({
   actionLoading,
   hasInChairTicket,
   onStartService,
+  onToggleDoNotExpire,
 }: StaffWaitingQueueProps) {
   return (
     <Card className="border-slate-800 bg-slate-900/70 shadow-xl">
@@ -45,7 +48,7 @@ export function StaffWaitingQueue({
             {waitingTickets.map((t) => (
               <div
                 key={t.id}
-                className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 flex items-center justify-between gap-2 transition-colors hover:border-slate-700"
+                className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors hover:border-slate-700"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
@@ -53,19 +56,30 @@ export function StaffWaitingQueue({
                     <span className="text-xs font-bold text-white truncate">{t.customerName}</span>
                   </div>
                   <p className="text-[11px] text-slate-400 truncate mt-0.5">{t.serviceName}</p>
+                  <TicketExpiryBadges ticket={t} showExpiryTime={true} compact className="mt-1" />
                 </div>
 
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    triggerHaptic("tap");
-                    onStartService(t.id);
-                  }}
-                  disabled={actionLoading || hasInChairTicket}
-                  className="text-xs bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-white font-bold h-9 px-3 rounded-lg border border-slate-700 transition-colors shrink-0 active:scale-95 disabled:opacity-40"
-                >
-                  Seat Now
-                </Button>
+                <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                  {onToggleDoNotExpire && (
+                    <KeepTicketToggleButton
+                      ticket={t}
+                      loading={actionLoading}
+                      onToggle={onToggleDoNotExpire}
+                      compact
+                    />
+                  )}
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      triggerHaptic("tap");
+                      onStartService(t.id);
+                    }}
+                    disabled={actionLoading || hasInChairTicket}
+                    className="text-xs bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-white font-bold min-h-[44px] px-3 rounded-xl border border-slate-700 transition-colors shrink-0 active:scale-95 disabled:opacity-40"
+                  >
+                    Seat Now
+                  </Button>
+                </div>
               </div>
             ))}
           </div>

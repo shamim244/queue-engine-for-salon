@@ -4,6 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatCurrency, maskPhone } from "@/lib/utils";
+import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/ticket-expiry-controls";
 import { Volume2, UserCheck, Clock, Coffee, UserX, HeartHandshake, ShieldCheck, ArrowRightLeft } from "lucide-react";
 
 interface StationSummonedCardProps {
@@ -15,6 +16,7 @@ interface StationSummonedCardProps {
   onNoShow: () => void;
   onReAnnounce: () => void;
   onTransferChair?: () => void;
+  onToggleDoNotExpire?: (ticket: Ticket) => void;
 }
 
 export function StationSummonedCard({
@@ -26,6 +28,7 @@ export function StationSummonedCard({
   onNoShow,
   onReAnnounce,
   onTransferChair,
+  onToggleDoNotExpire,
 }: StationSummonedCardProps) {
   const visitCount = summonedTicket.visitCount || 1;
   const isReturning = visitCount > 1;
@@ -77,14 +80,24 @@ export function StationSummonedCard({
                 </span>
               )}
             </div>
+            <TicketExpiryBadges ticket={summonedTicket} showExpiryTime={true} className="mt-2" />
           </div>
         </div>
 
-        <div className="text-right">
-          <span className="text-xs text-slate-400">Expected Bill</span>
-          <p className="text-2xl font-black text-emerald-400">
-            {formatCurrency(summonedTicket.totalPrice || 150)}
-          </p>
+        <div className="text-right space-y-2">
+          <div>
+            <span className="text-xs text-slate-400">Expected Bill</span>
+            <p className="text-2xl font-black text-emerald-400">
+              {formatCurrency(summonedTicket.totalPrice || 150)}
+            </p>
+          </div>
+          {onToggleDoNotExpire && (
+            <KeepTicketToggleButton
+              ticket={summonedTicket}
+              loading={processingAction}
+              onToggle={onToggleDoNotExpire}
+            />
+          )}
         </div>
       </div>
 
