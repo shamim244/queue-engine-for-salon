@@ -89,7 +89,7 @@ export function QueuePocketTicket({
   const isPaused = myTicket.status === "PAUSED";
   const phoneDisplay = maskPhone(myTicket.customerPhone);
   const salonTimezone =
-    salon?.effectiveExpiryPolicy?.timezone || salon?.timezone || myTicket.salonTimezone;
+    myTicket.salonTimezone || salon?.effectiveExpiryPolicy?.timezone || salon?.timezone;
   const expiryInfo = getTicketExpiryInfo(myTicket, currentTimeMs, salonTimezone);
 
   return (

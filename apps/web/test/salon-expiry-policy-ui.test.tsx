@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import React from "react";
 import { renderToString } from "react-dom/server";
-import { api, type Salon, type Ticket } from "../lib/api";
+import { api, type AuthUser, type Salon, type Ticket } from "../lib/api";
 import {
   CURATED_TIMEZONES,
   CUTOFF_TIME_PRESETS,
@@ -362,6 +362,39 @@ describe("Configurable Salon Expiry Policy & Multi-Timezone UI Suite", () => {
         />
       );
       expect(pocketHtml).toContain("Expires at 1:29 PM EST");
+
+      const liveOverrideHtml = renderToString(
+        <QueuePocketTicket
+          myTicket={{
+            ...baseTicket,
+            salonTimezone: "Asia/Dubai",
+            expiresAt: "2026-12-22T18:29:59.000Z",
+          }}
+          salon={nySalon}
+          peopleAhead={0}
+          myBarberSpecificAhead={0}
+          estimatedWaitMin={15}
+          estimatedEtaWindow={{
+            clockText: "1:15 PM – 1:20 PM",
+            exactTarget: "1:17 PM",
+            tipText: "Relax nearby!",
+            isReady: false,
+          }}
+          onPlayChime={() => {}}
+          onOpenAddServices={() => {}}
+          onPauseTicket={() => {}}
+          onResumeTicket={() => {}}
+          onOpenChangeBarber={() => {}}
+          onOpenCancel={() => {}}
+          pausingTicket={false}
+          resumingTicket={false}
+          currentTimeMs={nowMs}
+        />
+      );
+      expect(liveOverrideHtml).toContain("Expires at 10:29 PM GST");
+
+      const branchMgrRole: AuthUser["role"] = "BRANCH_MANAGER";
+      expect(branchMgrRole).toBe("BRANCH_MANAGER");
 
       const meBadgeHtml = renderToString(
         <TicketExpiryBadges

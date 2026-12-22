@@ -535,7 +535,7 @@ export interface AuthUser {
   id: string;
   username: string;
   fullName?: string | null;
-  role: "SUPER_ADMIN" | "SALON_OWNER" | "STAFF" | "CUSTOMER";
+  role: "SUPER_ADMIN" | "SALON_OWNER" | "BRANCH_MANAGER" | "STAFF" | "CUSTOMER";
   organizationId?: string | null;
   salonId?: string | null;
   staffId?: string | null;
