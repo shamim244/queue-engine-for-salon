@@ -229,4 +229,5 @@ export {
   syncDemoToMySql,
   toMySqlDatetime,
   toIsoStringSafe,
+  resolveSalonExpiryPolicy,
 };
