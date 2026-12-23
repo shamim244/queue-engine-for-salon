@@ -34,6 +34,35 @@ function buildSalonExpiryPolicyResponse(salon: Salon) {
   return { effectivePolicy, platformDefaults, salonOverride };
 }
 
+async function authorizeSalonPolicyMutation(
+  salonIdOrSlug: string,
+  headers: any,
+  cookie: any,
+  set: any
+): Promise<{ ok: true; user: any; salon: Salon } | { ok: false; body: any }> {
+  const guard = await requireAuthRole(headers, cookie, set, [
+    'SALON_OWNER',
+    'BRANCH_MANAGER',
+    'SUPER_ADMIN',
+  ]);
+  if (!guard.ok) return { ok: false, body: guard.body };
+
+  const existingSalon =
+    (await repository.getSalonBySlug(salonIdOrSlug, { skipCache: true })) ||
+    (await repository.getAllSalons()).find((s) => s.id === salonIdOrSlug || s.slug === salonIdOrSlug);
+  if (!existingSalon) {
+    set.status = 404;
+    return { ok: false, body: { success: false, message: 'Salon not found' } };
+  }
+
+  if (!isAuthorizedSalonStaff(guard.user, existingSalon.id, existingSalon)) {
+    set.status = 403;
+    return { ok: false, body: { success: false, message: 'Forbidden: Cross-tenant access denied' } };
+  }
+
+  return { ok: true, user: guard.user, salon: existingSalon };
+}
+
 export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   .get('/', async () => {
     return await repository.getAllSalons();
@@ -254,26 +283,11 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   .patch(
     '/:id/expiry-policy',
     async ({ params, body, headers, cookie, set }) => {
-      const guard = await requireAuthRole(headers as any, cookie as any, set, [
-        'SALON_OWNER',
-        'BRANCH_MANAGER',
-        'SUPER_ADMIN',
-      ]);
-      if (!guard.ok) return guard.body;
+      const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+      if (!auth.ok) return auth.body;
 
       try {
-        const existingSalon =
-          (await repository.getSalonBySlug(params.id, { skipCache: true })) ||
-          (await repository.getAllSalons()).find((s) => s.id === params.id || s.slug === params.id);
-        if (!existingSalon) {
-          set.status = 404;
-          return { success: false, message: 'Salon not found' };
-        }
-
-        if (!isAuthorizedSalonStaff(guard.user, existingSalon.id, existingSalon)) {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Cross-tenant access denied' };
-        }
+        const existingSalon = auth.salon;
 
         if (body.timezone !== undefined && !isValidTimeZone(body.timezone)) {
           set.status = 400;
@@ -300,7 +314,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
 
         repository.addAuditLog(
           'SALON_EXPIRY_POLICY_UPDATED',
-          guard.user.username,
+          auth.user.username,
           `Updated expiry policy for salon '${updatedSalon.slug}' (override=${Boolean(updatedSalon.expiryOverrideEnabled)}, source=${effectivePolicy.source}, closingTime=${effectivePolicy.closingTime}, tz=${effectivePolicy.timezone})`,
           'CONFIG'
         );
@@ -356,9 +370,20 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 3.1 Update Salon Details (Admin / Owner)
-  .patch('/:id', async ({ params, body, set }) => {
+  .patch('/:id', async ({ params, body, headers, cookie, set }) => {
     try {
       const b = body as any;
+      const mutatesExpiryPolicy =
+        b.expiryOverrideEnabled !== undefined ||
+        b.timezone !== undefined ||
+        b.closingTime !== undefined ||
+        b.autoExpireEnabled !== undefined;
+
+      if (mutatesExpiryPolicy) {
+        const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+        if (!auth.ok) return auth.body;
+      }
+
       if (b.timezone !== undefined && !isValidTimeZone(b.timezone)) {
         set.status = 400;
         return { success: false, message: `Invalid IANA timezone: "${b.timezone}"` };
@@ -371,12 +396,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         set.status = 404;
         return { success: false, message: 'Salon not found' };
       }
-      if (
-        b.expiryOverrideEnabled !== undefined ||
-        b.timezone !== undefined ||
-        b.closingTime !== undefined ||
-        b.autoExpireEnabled !== undefined
-      ) {
+      if (mutatesExpiryPolicy) {
         await queueEngine.syncSalonTicketsExpiryPolicy(salon.id);
       }
       return { success: true, salon };

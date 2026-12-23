@@ -508,11 +508,42 @@ describe('Configurable Expiry Policy, Night-Shift Cutoff & Multi-IANA Timezone E
       expect(resetData.effectivePolicy.timezone).toBe(DEFAULT_TIMEZONE);
       expect(resetData.effectivePolicy.closingTime).toBe('23:59');
 
-      // PATCH /api/salons/:id supports optional expiryOverrideEnabled and validates timezone/closingTime
-      const patchBadRes = await app.handle(
+      // PATCH /api/salons/:id MUST fail closed (401/403) when mutating expiry fields without authorized owner/admin
+      const expiryBeforePatch = (await repository.getTicketById(activeWalkin.id))?.expiresAt;
+      const patchUnauthRes = await app.handle(
         new Request(`http://localhost/api/salons/${salon.id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expiryOverrideEnabled: true, autoExpireEnabled: false }),
+        })
+      );
+      expect(patchUnauthRes.status).toBe(401);
+
+      const patchStaffRes = await app.handle(
+        new Request(`http://localhost/api/salons/${salon.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${staffToken}` },
+          body: JSON.stringify({ closingTime: '02:00' }),
+        })
+      );
+      expect(patchStaffRes.status).toBe(403);
+
+      const patchCrossTenantRes = await app.handle(
+        new Request(`http://localhost/api/salons/${salon.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${otherOwnerToken}` },
+          body: JSON.stringify({ expiryOverrideEnabled: true, autoExpireEnabled: false }),
+        })
+      );
+      expect(patchCrossTenantRes.status).toBe(403);
+      expect((await repository.getSalonById(salon.id))?.effectiveExpiryPolicy?.source).toBe('PLATFORM_DEFAULT');
+      expect((await repository.getTicketById(activeWalkin.id))?.expiresAt).toBe(expiryBeforePatch);
+
+      // Authorized SALON_OWNER / SUPER_ADMIN on PATCH /api/salons/:id validates timezone/closingTime & applies policy
+      const patchBadRes = await app.handle(
+        new Request(`http://localhost/api/salons/${salon.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
           body: JSON.stringify({ timezone: 'Invalid/Tz' }),
         })
       );
@@ -521,7 +552,7 @@ describe('Configurable Expiry Policy, Night-Shift Cutoff & Multi-IANA Timezone E
       const patchOkRes = await app.handle(
         new Request(`http://localhost/api/salons/${salon.id}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
           body: JSON.stringify({ expiryOverrideEnabled: true, closingTime: '02:00' }),
         })
       );
@@ -529,6 +560,16 @@ describe('Configurable Expiry Policy, Night-Shift Cutoff & Multi-IANA Timezone E
       const patchOkData = await patchOkRes.json();
       expect(patchOkData.salon.effectiveExpiryPolicy?.source).toBe('SALON_OVERRIDE');
       expect(patchOkData.salon.effectiveExpiryPolicy?.isNightShiftCutoff).toBe(true);
+
+      const patchAdminResetRes = await app.handle(
+        new Request(`http://localhost/api/salons/${salon.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ expiryOverrideEnabled: false }),
+        })
+      );
+      expect(patchAdminResetRes.status).toBe(200);
+      expect((await patchAdminResetRes.json()).salon.effectiveExpiryPolicy?.source).toBe('PLATFORM_DEFAULT');
 
       // setTicketDoNotExpire honors resolved salon policy when unlocking a past-due ticket
       const unlockTarget = await queueEngine.checkIn({
