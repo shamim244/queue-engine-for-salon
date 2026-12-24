@@ -406,15 +406,24 @@ describe("Configurable Salon Expiry Policy & Multi-Timezone UI Suite", () => {
       expect(meBadgeHtml).toContain("Expires 10:29 PM GST");
     });
 
-    it("wires SalonExpiryPolicyCard with #queue-expiry in /owner/storefront and displays live cutoff pill on /owner", async () => {
+    it("wires SalonExpiryPolicyCard into dedicated /owner/storefront/expiry route, sidebar submenu, and live cutoff pill on /owner", async () => {
+      const expiryPageSrc = await Bun.file("apps/web/app/owner/storefront/expiry/page.tsx").text();
+      expect(expiryPageSrc).toContain('id="queue-expiry"');
+      expect(expiryPageSrc).toContain("SalonExpiryPolicyCard");
+
       const storefrontSrc = await Bun.file("apps/web/app/owner/storefront/page.tsx").text();
-      expect(storefrontSrc).toContain('id="queue-expiry"');
-      expect(storefrontSrc).toContain("SalonExpiryPolicyCard");
+      expect(storefrontSrc).not.toContain("SalonExpiryPolicyCard");
+      expect(storefrontSrc).not.toContain("wifiSsid");
+
+      const ownerLayoutSrc = await Bun.file("apps/web/app/owner/layout.tsx").text();
+      expect(ownerLayoutSrc).toContain("/owner/storefront/contact");
+      expect(ownerLayoutSrc).toContain("/owner/storefront/lounge");
+      expect(ownerLayoutSrc).toContain("/owner/storefront/expiry");
 
       const ownerSrc = await Bun.file("apps/web/app/owner/page.tsx").text();
       expect(ownerSrc).toContain("formatCompactExpiryPill");
       expect(ownerSrc).toContain("resolveFallbackEffectivePolicy");
-      expect(ownerSrc).toContain("#queue-expiry");
+      expect(ownerSrc).toContain("/owner/storefront/expiry");
 
       const meSrc = await Bun.file("apps/web/app/me/page.tsx").text();
       expect(meSrc).toContain("salonTimezone={ticket.salonTimezone || salonTimezones[ticket.salonId]}");

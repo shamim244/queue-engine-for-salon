@@ -30,6 +30,9 @@ import {
   ChevronRight,
   Menu,
   X,
+  Clock,
+  Phone,
+  Wifi,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -50,6 +53,15 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
 
   const [salonsList, setSalonsList] = useState<Salon[]>([]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [storefrontMenuOpen, setStorefrontMenuOpen] = useState<boolean>(
+    () => pathname?.startsWith("/owner/storefront") ?? false
+  );
+
+  useEffect(() => {
+    if (pathname?.startsWith("/owner/storefront")) {
+      setStorefrontMenuOpen(true);
+    }
+  }, [pathname]);
 
   const handleLogout = async () => {
     try {
@@ -119,7 +131,17 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
     {
       title: "GROWTH & MARKETING",
       items: [
-        { label: "Storefront & Landing", href: `/owner/storefront?salon=${currentSlug}`, icon: Store },
+        {
+          label: "Storefront & Settings",
+          href: `/owner/storefront?salon=${currentSlug}`,
+          icon: Store,
+          children: [
+            { label: "Brand & Landing", href: `/owner/storefront?salon=${currentSlug}`, icon: Sparkles },
+            { label: "Contact, Hours & UPI", href: `/owner/storefront/contact?salon=${currentSlug}`, icon: Phone },
+            { label: "Lounge & Wi-Fi", href: `/owner/storefront/lounge?salon=${currentSlug}`, icon: Wifi },
+            { label: "Queue Expiry & Timezone", href: `/owner/storefront/expiry?salon=${currentSlug}`, icon: Clock },
+          ],
+        },
         { label: "Coupon Codes", href: `/owner/coupons?salon=${currentSlug}`, icon: TicketPercent },
         { label: "Owner Referrals", href: `/owner/referrals?salon=${currentSlug}`, icon: Building2 },
         { label: "Client Loyalty", href: `/owner/loyalty?salon=${currentSlug}`, icon: Gift },
@@ -249,8 +271,64 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
                 {sec.title}
               </div>
               <div className="space-y-0.5">
-                {sec.items.map((item) => {
+                {sec.items.map((item: any) => {
                   const Icon = item.icon;
+                  if (item.children && item.children.length > 0) {
+                    const isGroupActive = pathname?.startsWith("/owner/storefront");
+                    return (
+                      <div key={item.label} className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setStorefrontMenuOpen((prev) => !prev)}
+                          aria-expanded={storefrontMenuOpen}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all ${
+                            isGroupActive
+                              ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                              : "text-slate-400 hover:text-white hover:bg-slate-800/60"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Icon className="h-4 w-4 shrink-0" />
+                            <span>{item.label}</span>
+                          </div>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 transition-transform ${
+                              storefrontMenuOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+
+                        {storefrontMenuOpen && (
+                          <div className="ml-3 pl-2.5 border-l border-slate-800 space-y-0.5 py-0.5">
+                            {item.children.map((sub: any) => {
+                              const SubIcon = sub.icon;
+                              const subPathOnly = sub.href.split("?")[0];
+                              const isSubActive = pathname === subPathOnly;
+                              return (
+                                <Link
+                                  key={sub.label}
+                                  href={sub.href}
+                                  onClick={onItemClick}
+                                  className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all ${
+                                    isSubActive
+                                      ? "bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20"
+                                      : "text-slate-400 hover:text-white hover:bg-slate-800/60"
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 truncate">
+                                    <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{sub.label}</span>
+                                  </div>
+                                  {isSubActive && <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />}
+                                </Link>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
                   const pathOnly = item.href.split("?")[0];
                   const isActive = pathname === pathOnly;
                   return (

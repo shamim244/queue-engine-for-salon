@@ -306,7 +306,7 @@ function OwnerDashboardContent() {
           </p>
           <div className="mt-2.5">
             <Link
-              href={`/owner/storefront?salon=${encodeURIComponent(expiryTargetSlug)}#queue-expiry`}
+              href={`/owner/storefront/expiry?salon=${encodeURIComponent(expiryTargetSlug)}`}
               className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-full border text-xs font-semibold transition-colors ${
                 effectivePolicy.isNightShiftCutoff
                   ? "bg-indigo-500/15 border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/25"
