@@ -60,8 +60,7 @@ runs:
           echo '📦 Syncing dependencies on VPS...'
           bun install
 
-          echo '⚡ Stopping any leftover build process and staging new .next bundle...'
-          pkill -f 'next build' || true
+          echo '⚡ Staging new .next bundle...'
           rm -rf apps/web/.next.new apps/web/.next.old
           mkdir -p apps/web/.next.new
           tar -xzf /tmp/web-next.tar.gz -C apps/web/.next.new
