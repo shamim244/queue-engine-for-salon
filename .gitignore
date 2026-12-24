@@ -64,3 +64,7 @@ graphify-out/
 Thumbs.db
 ehthumbs.db
 Desktop.ini
+
+# Runtime User/Salon Media Uploads (managed on VPS disk, never committed)
+uploads/
+apps/api/uploads/

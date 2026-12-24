@@ -6,6 +6,7 @@ import { ArrowRight, IndianRupee, TrendingUp, Sparkles, Check, Building2, Store,
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { SlidingNumber } from "@/components/ui/sliding-number";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import type { SectionProps } from "./types";
 
 export const RoiCalculator: React.FC<SectionProps> = ({ config }) => {
@@ -78,7 +79,7 @@ export const RoiCalculator: React.FC<SectionProps> = ({ config }) => {
         {/* Weekend Walkout Elimination Real-Life Context Card */}
         <div className="max-w-5xl mx-auto mb-8 rounded-[2rem] overflow-hidden border border-slate-800 shadow-2xl relative group">
           <div className="aspect-[16/9] max-h-72 w-full relative overflow-hidden">
-            <img
+            <SmartPicture
               src="/landing/salon_busy_weekend_bench.jpg"
               alt="Salon Customer Tracking Pocket Ticket #104 While Relaxing at Nearby Cafe During Peak Rush"
               loading="lazy"

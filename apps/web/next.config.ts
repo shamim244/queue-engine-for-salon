@@ -8,6 +8,10 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   compress: true,
   poweredByHeader: false,
+  images: {
+    formats: ["image/avif", "image/webp"],
+    minimumCacheTTL: 604800,
+  },
   allowedDevOrigins: [
     "web.nexgentech.site",
     "nexgentech.site",
@@ -84,11 +88,20 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        source: "/:all*(svg|png|jpg|jpeg|webp|ico)",
+        source: "/:all*(svg|png|jpg|jpeg|webp|avif|jxl|ico)",
         headers: [
           {
             key: "Cache-Control",
             value: "public, max-age=86400, stale-while-revalidate=604800",
+          },
+        ],
+      },
+      {
+        source: "/:path*.jxl",
+        headers: [
+          {
+            key: "Content-Type",
+            value: "image/jxl",
           },
         ],
       },

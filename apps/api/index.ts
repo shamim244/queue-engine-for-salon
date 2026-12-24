@@ -32,6 +32,8 @@ import { appointmentRoutes } from './src/routes/appointments';
 import { partnerRoutes, adminPartnerRoutes } from './src/routes/partner.routes';
 import { securityRoutes } from './src/routes/security.routes';
 import { loyaltyRoutes } from './src/routes/loyalty.routes';
+import { mediaRoutes } from './src/routes/media.routes';
+import { sweepMediaTempFiles } from './src/services/media.service';
 import { compressionManager } from './src/engine/compression-manager';
 import { isAllowedOrigin } from './src/security/cors-validator';
 import { applySecurityHeaders } from './src/security/headers';
@@ -54,6 +56,7 @@ if (process.env.NODE_ENV !== 'test') {
   const { loadPlatformSettingsFromMySql } = await import('./src/db/repositories/store');
   await loadPlatformSettingsFromMySql();
   await authService.seedDefaultUsers();
+  sweepMediaTempFiles();
   jobQueue.startWorker(2000);
 } else {
   seedDemoData();
@@ -238,6 +241,7 @@ const app = new Elysia()
   .use(adminPartnerRoutes)
   .use(securityRoutes)
   .use(loyaltyRoutes)
+  .use(mediaRoutes)
 
   // Subdirectory Shortcuts (/s/:slug)
   .get('/s/:slug', ({ params, redirect }) => redirect(`/customer.html?salon=${params.slug}`))

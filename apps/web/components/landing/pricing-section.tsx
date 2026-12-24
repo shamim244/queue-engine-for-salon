@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CheckCircle2, ArrowRight, Scissors, Armchair, Crown, Store, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import type { SectionProps } from "./types";
 
 export const PricingSection: React.FC<SectionProps> = ({ config }) => {
@@ -32,7 +33,7 @@ export const PricingSection: React.FC<SectionProps> = ({ config }) => {
         {/* Master Hydraulic Styling Chair Visual Insignia Banner */}
         <div className="max-w-7xl mx-auto mb-10 rounded-[2rem] overflow-hidden border border-slate-800 shadow-2xl relative group">
           <div className="aspect-[21/9] max-h-56 w-full relative overflow-hidden">
-            <img
+            <SmartPicture
               src="/landing/barber_chair.jpg"
               alt="Artisan Vintage Emerald Green Hydraulic Barber Chair"
               loading="lazy"

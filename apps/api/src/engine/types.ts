@@ -558,6 +558,15 @@ export interface QueueEventPayload {
 }
 
 
+export interface MediaDeliveryPolicy {
+  enableAvifDelivery: boolean;
+  enableWebpDelivery: boolean;
+  enableJxlCatalog: boolean;
+  avifQuality: number;
+  webpQuality: number;
+  clientPrecompressUploads: boolean;
+}
+
 export interface PlatformSettings {
   general: {
     platformName: string;
@@ -596,6 +605,7 @@ export interface PlatformSettings {
   pwa?: {
     autoInstallPrompt: boolean;
   };
+  media?: MediaDeliveryPolicy;
   landingPageConfig?: LandingPageConfig;
 }
 

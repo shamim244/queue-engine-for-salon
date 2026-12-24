@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { generateUpiUri } from "@/lib/utils";
 import QRCode from "qrcode";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import type { SectionProps } from "./types";
 
 export const UpiShowcase: React.FC<SectionProps> = ({ config }) => {
@@ -104,7 +105,7 @@ export const UpiShowcase: React.FC<SectionProps> = ({ config }) => {
         {/* Counter Acrylic Stand Visual Preview */}
         <div className="max-w-4xl mx-auto mb-8 rounded-[2rem] overflow-hidden border border-slate-800 shadow-2xl relative group">
           <div className="aspect-[16/9] max-h-72 w-full relative overflow-hidden">
-            <img
+            <SmartPicture
               src="/landing/salon_counter_upi_stand.jpg"
               alt="Salon Reception Counter with Acrylic NPCI UPI QR Stand and Soundbox Speaker"
               loading="lazy"

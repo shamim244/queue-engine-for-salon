@@ -3,6 +3,7 @@
 import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { motion } from "motion/react";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import {
   ChevronLeft,
   ChevronRight,
@@ -240,9 +241,10 @@ export const SalonProductRail: React.FC<SectionProps> = ({ config }) => {
 
                   <div>
                     <div className="relative aspect-[16/10] w-full overflow-hidden rounded-t-[2.05rem] bg-zinc-950">
-                      <img
+                      <SmartPicture
                         src={item.image}
                         alt={item.alt}
+                        role="catalog"
                         loading="lazy"
                         decoding="async"
                         className="w-full h-full object-cover transition-transform duration-700 hover:scale-105"
@@ -320,9 +322,10 @@ export const SalonProductRail: React.FC<SectionProps> = ({ config }) => {
               </DialogHeader>
 
               <div className="mt-4 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900">
-                <img
+                <SmartPicture
                   src={selectedItem.image}
                   alt={selectedItem.alt}
+                  role="catalog"
                   loading="lazy"
                   decoding="async"
                   className="w-full aspect-[16/9] object-cover"

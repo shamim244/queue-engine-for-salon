@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Tv, Sparkles, ExternalLink, ShieldCheck, Volume2, MonitorPlay, Scissors, Armchair } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import type { SectionProps } from "./types";
 
 export const TvMirrorPreview: React.FC<SectionProps> = ({ config }) => {
@@ -51,7 +52,7 @@ export const TvMirrorPreview: React.FC<SectionProps> = ({ config }) => {
         {/* Waiting Lounge Real-World Environment Card */}
         <div className="max-w-5xl mx-auto mb-8 rounded-[2rem] overflow-hidden border border-slate-800 shadow-2xl relative group">
           <div className="aspect-[16/9] max-h-72 w-full relative overflow-hidden">
-            <img
+            <SmartPicture
               src="/landing/salon_lounge_departure_tv.jpg"
               alt="Luxury Salon Waiting Lounge with 65-inch 4K OLED Departure TV and Emerald Chesterfield Sofa"
               loading="lazy"

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "motion/react";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import {
   ArrowRight,
   Armchair,
@@ -329,7 +330,7 @@ export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
             </Badge>
           </div>
           <div className="relative h-40 w-full overflow-hidden rounded-xl border border-zinc-800">
-            <img
+            <SmartPicture
               src="/landing/hero_salon_station_2_5d.jpg"
               alt="Live Barber Station Mobile Preview"
               decoding="async"
@@ -425,7 +426,7 @@ export const Hero2Point5D: React.FC<SectionProps> = ({ config }) => {
           <div className="relative w-full bg-zinc-950">
             {activeStationTab === "photo" ? (
               <div className="relative aspect-[16/10] sm:aspect-[16/9] w-full overflow-hidden">
-                <img
+                <SmartPicture
                   src="/landing/hero_salon_station_2_5d.jpg"
                   alt="2.5D Architectural Salon Station Diagram showing mirror tablet, barber chair, door QR stand, WhatsApp pill and token ticket"
                   fetchPriority="high"

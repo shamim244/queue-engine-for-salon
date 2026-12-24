@@ -3,6 +3,7 @@
 import React, { Suspense } from "react";
 import { SettingsNav } from "@/components/admin/settings-nav";
 import { CompressionCenter } from "@/components/admin/compression-center";
+import { MediaPolicyCard } from "@/components/admin/media-policy-card";
 import { Zap, ShieldCheck, ArrowRight, Gauge, Layers } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
@@ -76,6 +77,9 @@ function CompressionPageContent() {
 
       {/* Central Interactive Compression Console */}
       <CompressionCenter />
+
+      {/* Enterprise Image Delivery & Upload Policy Controls */}
+      <MediaPolicyCard />
     </div>
   );
 }

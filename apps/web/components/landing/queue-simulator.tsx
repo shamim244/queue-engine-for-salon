@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import {
   MessageSquare,
   Armchair,
@@ -138,7 +139,7 @@ export const QueueSimulator: React.FC<SectionProps> = ({ config }) => {
 
           {/* Authentic Mirror Tablet Mount Visual */}
           <div className="relative mb-6 rounded-2xl overflow-hidden border border-slate-800 shadow-xl max-h-56 group">
-            <img
+            <SmartPicture
               src="/landing/barber_station_mirror_touchpad.jpg"
               alt="Barber Station Mirror Touchpad Tablet with Live Bill and Call Next"
               loading="lazy"

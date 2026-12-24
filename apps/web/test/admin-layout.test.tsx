@@ -87,10 +87,13 @@ describe("Admin Layout & Lucide Module Resolution", () => {
     expect(html).toBe("");
   });
 
-  it("ensures public/sw.js enforces eq-pwa-v9 cache invalidation and dev host protection", async () => {
+  it("ensures public/sw.js enforces eq-pwa-v10 cache invalidation and dev host protection", async () => {
     const swPath = path.resolve(import.meta.dir, "../public/sw.js");
     const swContent = await Bun.file(swPath).text();
-    expect(swContent).toContain("eq-pwa-v9");
+    expect(swContent).toContain("eq-pwa-v10");
+    expect(swContent).toContain(".webp");
+    expect(swContent).toContain(".avif");
+    expect(swContent).toContain(".jxl");
     expect(swContent).toContain("isDevHost");
     expect(swContent).toContain("localhost");
     expect(swContent).toContain("127.0.0.1");

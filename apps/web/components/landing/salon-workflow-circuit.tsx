@@ -3,6 +3,7 @@
 import React, { useRef } from "react";
 import Link from "next/link";
 import { motion } from "motion/react";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import {
   QrCode,
   Zap,
@@ -131,7 +132,7 @@ export const SalonWorkflowCircuit: React.FC<SectionProps> = ({ config }) => {
         {/* 3D Isometric Salon Architectural Floorplan Preview */}
         <div className="max-w-6xl mx-auto mb-8 rounded-[2rem] overflow-hidden border border-slate-800 shadow-2xl relative group">
           <div className="relative aspect-[16/9] max-h-80 w-full overflow-hidden">
-            <img
+            <SmartPicture
               src="/landing/salon_operational_pipeline_isometric.jpg"
               alt="3D Isometric Salon Floorplan: Door QR, Bun Engine, Barber Chair Station, WhatsApp Summon, and 4K TV"
               loading="lazy"

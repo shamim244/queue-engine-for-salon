@@ -560,6 +560,15 @@ export interface AuthSessionResponse {
   branches?: Salon[];
 }
 
+export interface MediaDeliveryPolicy {
+  enableAvifDelivery: boolean;
+  enableWebpDelivery: boolean;
+  enableJxlCatalog: boolean;
+  avifQuality: number;
+  webpQuality: number;
+  clientPrecompressUploads: boolean;
+}
+
 export interface PlatformSettings {
   general: {
     platformName: string;
@@ -598,6 +607,7 @@ export interface PlatformSettings {
   pwa?: {
     autoInstallPrompt: boolean;
   };
+  media?: MediaDeliveryPolicy;
   landingPageConfig?: {
     activeTemplate: "2_5D_SCROLL" | "BENTO_OBSIDIAN" | "MINIMALIST_LUXE";
     enabledSections?: string[];
@@ -1489,6 +1499,14 @@ export const api = {
         body: JSON.stringify(data),
       }),
     getAuditLogs: () => request<AuditLog[]>("/api/admin/audit-logs"),
+    cleanupMediaTemp: (maxAgeMinutes = 15) =>
+      request<{ success: boolean; removedTempFiles: number; reclaimedBytes: number }>(
+        "/api/media/admin/cleanup",
+        {
+          method: "POST",
+          body: JSON.stringify({ maxAgeMinutes }),
+        }
+      ),
     getPaymentConfig: () =>
       request<{ success: boolean; config: PaymentGatewayConfig }>("/api/payments/admin/config"),
     updatePaymentConfig: (payload: Partial<PaymentGatewayConfig>) =>

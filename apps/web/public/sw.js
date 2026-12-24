@@ -1,7 +1,7 @@
 // Engine Que Enterprise Service Worker
-// Version: eq-pwa-v9 (Zero-maintenance Progressive Web App Shell - Auto Cache Invalidation)
+// Version: eq-pwa-v10 (Zero-maintenance Progressive Web App Shell - Auto Cache Invalidation)
 
-const CACHE_NAME = 'eq-pwa-v9';
+const CACHE_NAME = 'eq-pwa-v10';
 const OFFLINE_URL = '/offline.html';
 
 const PRECACHE_ASSETS = [
@@ -72,6 +72,9 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/icons/') ||
     url.pathname.endsWith('.svg') ||
     url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.webp') ||
+    url.pathname.endsWith('.avif') ||
+    url.pathname.endsWith('.jxl') ||
     url.pathname.endsWith('.ico')
   ) {
     event.respondWith(

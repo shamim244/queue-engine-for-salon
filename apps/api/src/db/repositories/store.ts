@@ -82,6 +82,14 @@ export const defaultPlatformSettings: PlatformSettings = {
   pwa: {
     autoInstallPrompt: false,
   },
+  media: {
+    enableAvifDelivery: true,
+    enableWebpDelivery: true,
+    enableJxlCatalog: true,
+    avifQuality: 54,
+    webpQuality: 82,
+    clientPrecompressUploads: true,
+  },
   landingPageConfig: {
     activeTemplate: '2_5D_SCROLL',
     enabledSections: [
@@ -427,6 +435,7 @@ export async function loadPlatformSettingsFromMySql(): Promise<void> {
           engine: { ...defaultPlatformSettings.engine, ...(parsed.engine || {}) },
           gateway: { ...defaultPlatformSettings.gateway, ...(parsed.gateway || {}) },
           b2bReferral: { ...defaultPlatformSettings.b2bReferral!, ...(parsed.b2bReferral || {}) },
+          media: { ...defaultPlatformSettings.media!, ...(parsed.media || {}) },
           landingPageConfig:
             landing || parsed.landingPageConfig || defaultPlatformSettings.landingPageConfig,
         };
@@ -493,6 +502,18 @@ export function updatePlatformSettings(updates: Partial<PlatformSettings>): Plat
     memoryStore.settings.pwa = {
       ...(memoryStore.settings.pwa || { autoInstallPrompt: false }),
       ...updates.pwa,
+    };
+  }
+  if (updates.media) {
+    const prev = memoryStore.settings.media || defaultPlatformSettings.media!;
+    const rawAvifQ = updates.media.avifQuality ?? prev.avifQuality;
+    const rawWebpQ = updates.media.webpQuality ?? prev.webpQuality;
+    memoryStore.settings.media = {
+      ...defaultPlatformSettings.media!,
+      ...prev,
+      ...updates.media,
+      avifQuality: Math.min(80, Math.max(35, Math.round(Number(rawAvifQ) || 54))),
+      webpQuality: Math.min(95, Math.max(50, Math.round(Number(rawWebpQ) || 82))),
     };
   }
   if (updates.landingPageConfig) {

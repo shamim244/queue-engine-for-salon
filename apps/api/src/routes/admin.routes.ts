@@ -74,6 +74,7 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
         const updated = repository.updatePlatformSettings(payload);
         await persistPlatformSettingsToMySql(updated).catch(() => {});
         await cacheService.del('landing_page_config');
+        await cacheService.del('media_delivery_policy');
         await repository.invalidateSalonCache();
         await queueEngine.syncInheritingSalonsExpiryPolicy();
 
@@ -131,6 +132,21 @@ export const adminRoutes = new Elysia({ prefix: '/api/admin' })
             rewardCalculationBasis: t.Optional(t.Union([t.Literal('NET_PAID'), t.Literal('ORIGINAL_PRICE')])),
             maxUsesPerReferee: t.Optional(t.Number()),
             enabled: t.Optional(t.Boolean()),
+          })
+        ),
+        pwa: t.Optional(
+          t.Object({
+            autoInstallPrompt: t.Optional(t.Boolean()),
+          })
+        ),
+        media: t.Optional(
+          t.Object({
+            enableAvifDelivery: t.Optional(t.Boolean()),
+            enableWebpDelivery: t.Optional(t.Boolean()),
+            enableJxlCatalog: t.Optional(t.Boolean()),
+            avifQuality: t.Optional(t.Number({ minimum: 35, maximum: 80 })),
+            webpQuality: t.Optional(t.Number({ minimum: 50, maximum: 95 })),
+            clientPrecompressUploads: t.Optional(t.Boolean()),
           })
         ),
         landingPageConfig: t.Optional(

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { motion } from "motion/react";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import {
   Tv,
   Ticket,
@@ -329,9 +330,10 @@ export const SalonAppSnapsShowcase: React.FC<SectionProps> = ({ config }) => {
                     <div className="h-4 bg-zinc-900 flex items-center justify-center border-b border-zinc-800">
                       <span className="h-1.5 w-12 rounded-full bg-zinc-700" />
                     </div>
-                    <img
+                    <SmartPicture
                       src={displayImage}
                       alt={activeSnap.alt}
+                      role="catalog"
                       loading="lazy"
                       decoding="async"
                       className="w-full h-auto max-h-[400px] object-cover object-top"
@@ -339,9 +341,10 @@ export const SalonAppSnapsShowcase: React.FC<SectionProps> = ({ config }) => {
                   </div>
                 </div>
               ) : (
-                <img
+                <SmartPicture
                   src={displayImage}
                   alt={activeSnap.alt}
+                  role="catalog"
                   loading="lazy"
                   decoding="async"
                   className="w-full aspect-[16/10] object-cover object-top"

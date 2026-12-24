@@ -4,6 +4,7 @@ import React from "react";
 import { Scissors, Sparkles, Clock, Check, Star, ShieldCheck, Armchair, Flame } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Marquee } from "@/components/ui/marquee";
+import { SmartPicture } from "@/components/ui/smart-picture";
 import type { SectionProps } from "./types";
 
 export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
@@ -150,9 +151,10 @@ export const SalonServicesMarquee: React.FC<SectionProps> = ({ config }) => {
                 >
                   {/* Photo Vignette */}
                   <div className="relative h-36 w-full overflow-hidden bg-slate-900">
-                    <img
+                    <SmartPicture
                       src={pkg.image}
                       alt={pkg.alt}
+                      role="catalog"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-80 group-hover:opacity-100"
                       loading="lazy"
                     />
