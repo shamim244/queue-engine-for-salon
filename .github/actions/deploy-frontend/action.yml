@@ -1,5 +1,5 @@
 name: 'Deploy Frontend'
-description: 'Builds Next.js bundle on GitHub runner with .next/cache, ships tarball to VPS, and atomically reloads PM2'
+description: 'Builds Next.js bundle on GitHub runner with Bun & .next caches (plus auto-purge retry), ships tarball to VPS, keeps .next.prev rollback snapshot, and atomically reloads PM2'
 
 inputs:
   ec2_user:
@@ -12,6 +12,10 @@ inputs:
     description: 'Path to repository on VPS'
     required: false
     default: '/home/ubuntu/queue-engine-for-salon'
+  purge_cache:
+    description: 'Bypass and purge cached Bun and Next.js build caches'
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -21,7 +25,17 @@ runs:
       with:
         bun-version: latest
 
+    - name: Restore Bun Package Cache
+      if: inputs.purge_cache != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'package.json', 'apps/*/package.json') }}
+        restore-keys: |
+          bun-${{ runner.os }}-
+
     - name: Restore Next.js Build Cache
+      if: inputs.purge_cache != 'true'
       uses: actions/cache@v4
       with:
         path: apps/web/.next/cache
@@ -33,11 +47,26 @@ runs:
     - name: Build & Package Frontend on Runner
       shell: bash
       run: |
-        echo "📦 Installing dependencies on fast runner..."
-        bun install
+        if [ "${{ inputs.purge_cache }}" = "true" ]; then
+          echo "🧹 purge_cache=true: clearing runner Bun and Next.js caches..."
+          rm -rf ~/.bun/install/cache apps/web/.next
+        fi
+
+        echo "📦 Installing dependencies on runner (90s cache guard)..."
+        if ! timeout 90 bun install; then
+          echo "⚠️ Cached bun install failed or timed out — auto-purging ~/.bun/install/cache and retrying clean install..."
+          rm -rf ~/.bun/install/cache node_modules apps/*/node_modules
+          bun install --no-cache
+        fi
+
         rm -f apps/web/.next/lock
-        echo "🏗️ Compiling Next.js production build via Turbopack..."
-        INTERNAL_API_URL=http://127.0.0.1:8000 bun run build:frontend
+        echo "🏗️ Compiling Next.js production build via Turbopack (300s stall guard)..."
+        if ! timeout 300 env INTERNAL_API_URL=http://127.0.0.1:8000 bun run build:frontend; then
+          echo "⚠️ Next.js build failed or stalled (>300s) with cache — auto-purging apps/web/.next and retrying clean build..."
+          rm -rf apps/web/.next
+          INTERNAL_API_URL=http://127.0.0.1:8000 bun run build:frontend
+        fi
+
         echo "📦 Packing compiled .next output (excluding build cache)..."
         tar --exclude='cache' -czf /tmp/web-next.tar.gz -C apps/web/.next .
         ls -lh /tmp/web-next.tar.gz
@@ -46,38 +75,60 @@ runs:
       shell: bash
       run: |
         echo "🚚 Uploading compiled Next.js artifact to VPS..."
-        scp -o StrictHostKeyChecking=no /tmp/web-next.tar.gz ${{ inputs.ec2_user }}@${{ inputs.ec2_host }}:/tmp/web-next.tar.gz
+        scp -o StrictHostKeyChecking=accept-new /tmp/web-next.tar.gz ${{ inputs.ec2_user }}@${{ inputs.ec2_host }}:/tmp/web-next.tar.gz
 
     - name: Deploy Frontend Bundle & Reload PM2 on VPS
       shell: bash
       run: |
-        echo "🌐 Connecting to VPS for atomic frontend swap..."
+        echo "🌐 Connecting to VPS for atomic frontend swap (with .next.prev rollback safety)..."
         ssh ${{ inputs.ec2_user }}@${{ inputs.ec2_host }} "
           set -e
           export PATH=\"\$HOME/.bun/bin:\$HOME/.local/bin:/usr/local/bin:\$PATH\"
           cd ${{ inputs.repo_dir }}
 
+          if [ '${{ inputs.purge_cache }}' = 'true' ]; then
+            echo '🧹 purge_cache=true: clearing VPS Bun cache...'
+            rm -rf ~/.bun/install/cache
+          fi
+
           echo '📦 Syncing dependencies on VPS...'
-          bun install
+          if ! timeout 90 bun install; then
+            echo '⚠️ VPS bun install failed or timed out — auto-purging VPS Bun cache and retrying...'
+            rm -rf ~/.bun/install/cache
+            bun install --no-cache
+          fi
 
           echo '⚡ Staging new .next bundle...'
-          rm -rf apps/web/.next.new apps/web/.next.old
+          rm -rf apps/web/.next.new apps/web/.next.prev.tmp
           mkdir -p apps/web/.next.new
           tar -xzf /tmp/web-next.tar.gz -C apps/web/.next.new
           rm -f /tmp/web-next.tar.gz
 
           if [ -d apps/web/.next ]; then
-            mv apps/web/.next apps/web/.next.old
+            mv apps/web/.next apps/web/.next.prev.tmp
           fi
           mv apps/web/.next.new apps/web/.next
-          rm -rf apps/web/.next.old
+          if [ -d apps/web/.next.prev.tmp ]; then
+            rm -rf apps/web/.next.prev
+            mv apps/web/.next.prev.tmp apps/web/.next.prev
+          fi
 
           echo '⚡ Reloading worker salon-frontend (:3000)...'
           (pm2 reload salon-frontend --update-env || pm2 start ecosystem.config.cjs --only salon-frontend)
 
           echo '🔍 Verifying frontend availability on port 3000...'
-          curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:3000 > /dev/null
-          echo '  ✓ salon-frontend is healthy.'
+          if ! curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:3000 > /dev/null; then
+            echo '❌ New frontend build failed health check! Automatically rolling back to apps/web/.next.prev...'
+            if [ -d apps/web/.next.prev ]; then
+              rm -rf apps/web/.next.failed
+              mv apps/web/.next apps/web/.next.failed
+              mv apps/web/.next.prev apps/web/.next
+              pm2 reload salon-frontend --update-env || pm2 start ecosystem.config.cjs --only salon-frontend
+              echo '⏪ Rolled back to previous working frontend bundle.'
+            fi
+            exit 1
+          fi
+          echo '  ✓ salon-frontend is healthy (previous bundle preserved at apps/web/.next.prev).'
 
           echo '💾 Persisting PM2 state...'
           pm2 save

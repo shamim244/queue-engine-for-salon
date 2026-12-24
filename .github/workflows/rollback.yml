@@ -1,0 +1,151 @@
+name: Rollback Production Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Rollback strategy'
+        default: 'instant-frontend-prev'
+        type: choice
+        options: ['instant-frontend-prev', 'git-ref-redeploy']
+      target_ref:
+        description: 'Git tag, commit SHA, or branch (used only for git-ref-redeploy)'
+        default: 'v1.3.0-pre-next16.5-ci-upgrade'
+        type: string
+      redeploy_backend:
+        description: 'Also redeploy backend & restart API workers (for git-ref-redeploy)'
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Rollback Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Configure SSH Key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.EC2_SSH_KEY }}
+
+      - name: Add Server Host to Known Hosts
+        run: mkdir -p ~/.ssh && ssh-keyscan -H ${{ secrets.EC2_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Instant Frontend Snapshot Rollback (.next.prev)
+        if: inputs.mode == 'instant-frontend-prev'
+        run: |
+          ssh ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} "
+            set -e
+            cd /home/ubuntu/queue-engine-for-salon
+            if [ ! -d apps/web/.next.prev ]; then
+              echo '❌ No apps/web/.next.prev snapshot found on VPS. Use git-ref-redeploy mode instead.'
+              exit 1
+            fi
+            echo '⏪ Swapping apps/web/.next <-> apps/web/.next.prev...'
+            rm -rf apps/web/.next.swap
+            mv apps/web/.next apps/web/.next.swap
+            mv apps/web/.next.prev apps/web/.next
+            mv apps/web/.next.swap apps/web/.next.prev
+            pm2 reload salon-frontend --update-env || pm2 start ecosystem.config.cjs --only salon-frontend
+            curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:3000 > /dev/null
+            pm2 save
+            echo '✅ Instant frontend rollback complete.'
+          "
+
+      - name: Validate Target Git Ref
+        if: inputs.mode == 'git-ref-redeploy'
+        run: |
+          REF="${{ inputs.target_ref }}"
+          if ! [[ "$REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$REF" == *".."* ]]; then
+            echo "❌ Invalid target_ref format: $REF"
+            exit 1
+          fi
+          echo "TARGET_REF=$REF" >> "$GITHUB_ENV"
+
+      - name: Checkout Target Ref
+        if: inputs.mode == 'git-ref-redeploy'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: 0
+
+      - name: Setup Bun Runtime
+        if: inputs.mode == 'git-ref-redeploy'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Build Target Ref on Runner (No Cache)
+        if: inputs.mode == 'git-ref-redeploy'
+        run: |
+          echo "📦 Installing clean dependencies for ${{ env.TARGET_REF }}..."
+          rm -rf ~/.bun/install/cache
+          bun install --no-cache
+          if [ "${{ inputs.redeploy_backend }}" = "true" ]; then
+            echo "🧪 Verifying backend tests on ${{ env.TARGET_REF }}..."
+            bun test apps/api/test --parallel=1 --bail
+          fi
+          echo "🏗️ Building frontend bundle for ${{ env.TARGET_REF }}..."
+          rm -rf apps/web/.next
+          INTERNAL_API_URL=http://127.0.0.1:8000 bun run build:frontend
+          tar --exclude='cache' -czf /tmp/web-next.tar.gz -C apps/web/.next .
+
+      - name: Upload Target Frontend Bundle
+        if: inputs.mode == 'git-ref-redeploy'
+        run: scp -o StrictHostKeyChecking=accept-new /tmp/web-next.tar.gz ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}:/tmp/web-next.tar.gz
+
+      - name: Apply Git Ref Rollback on VPS
+        if: inputs.mode == 'git-ref-redeploy'
+        run: |
+          ssh ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} "
+            set -e
+            export PATH=\"\$HOME/.bun/bin:\$HOME/.local/bin:/usr/local/bin:\$PATH\"
+            cd /home/ubuntu/queue-engine-for-salon
+
+            echo '⏪ Fetching tags and switching VPS working tree to ${{ env.TARGET_REF }}...'
+            git checkout -- apps/web/next-env.d.ts || true
+            git fetch --tags origin
+            git checkout -f '${{ env.TARGET_REF }}'
+
+            echo '📦 Installing clean VPS dependencies...'
+            rm -rf ~/.bun/install/cache
+            bun install --no-cache
+
+            if [ '${{ inputs.redeploy_backend }}' = 'true' ]; then
+              echo 'ℹ️ Preserving additive DB schema (never dropping user data during rollback).'
+              (pm2 reload salon-api-1 --update-env || pm2 start ecosystem.config.cjs --only salon-api-1)
+              curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:3001/api/health
+              (pm2 reload salon-api-2 --update-env || pm2 start ecosystem.config.cjs --only salon-api-2)
+              curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:3002/api/health
+            fi
+
+            rm -rf apps/web/.next.new apps/web/.next.prev.tmp
+            mkdir -p apps/web/.next.new
+            tar -xzf /tmp/web-next.tar.gz -C apps/web/.next.new
+            rm -f /tmp/web-next.tar.gz
+            if [ -d apps/web/.next ]; then
+              mv apps/web/.next apps/web/.next.prev.tmp
+            fi
+            mv apps/web/.next.new apps/web/.next
+            if [ -d apps/web/.next.prev.tmp ]; then
+              rm -rf apps/web/.next.prev
+              mv apps/web/.next.prev.tmp apps/web/.next.prev
+            fi
+
+            pm2 reload salon-frontend --update-env || pm2 start ecosystem.config.cjs --only salon-frontend
+            curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:3000 > /dev/null
+            pm2 save
+            echo '✅ Rolled back production to ${{ env.TARGET_REF }}.'
+          "
+
+      - name: Final Health & Smoke Test
+        run: |
+          curl --retry 5 --retry-delay 2 --retry-connrefused -fsS http://${{ secrets.EC2_HOST }}:8000/api/health
+          curl --retry 5 --retry-delay 2 --retry-connrefused -fsS -I http://${{ secrets.EC2_HOST }}

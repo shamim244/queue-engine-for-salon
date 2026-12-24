@@ -1,0 +1,73 @@
+name: Purge CI/CD & VPS Caches
+
+on:
+  workflow_dispatch:
+    inputs:
+      purge_github_caches:
+        description: 'Delete all GitHub Actions caches (Bun + Next.js)'
+        default: true
+        type: boolean
+      purge_vps_cache:
+        description: 'Clear Bun cache & stale build temps on VPS'
+        default: true
+        type: boolean
+      trigger_clean_deploy:
+        description: 'Trigger a fresh full deployment after purging caches'
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    name: Purge Build & Package Caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete GitHub Actions Caches
+        if: inputs.purge_github_caches == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "🧹 Listing GitHub Actions caches for ${{ github.repository }}..."
+          IDS=$(gh cache list --repo "${{ github.repository }}" --limit 100 --json id -q '.[].id' || true)
+          if [ -z "$IDS" ]; then
+            echo "ℹ️ No GitHub Actions caches found."
+          else
+            for id in $IDS; do
+              echo "  -> Deleting cache ID: $id"
+              gh cache delete "$id" --repo "${{ github.repository }}" || true
+            done
+            echo "✅ GitHub Actions caches purged."
+          fi
+
+      - name: Configure SSH Key
+        if: inputs.purge_vps_cache == true
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.EC2_SSH_KEY }}
+
+      - name: Clear VPS Caches
+        if: inputs.purge_vps_cache == true
+        run: |
+          mkdir -p ~/.ssh && ssh-keyscan -H ${{ secrets.EC2_HOST }} >> ~/.ssh/known_hosts
+          ssh ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} "
+            set -e
+            echo '🧹 Clearing ~/.bun/install/cache and temporary build folders on VPS...'
+            rm -rf ~/.bun/install/cache /home/ubuntu/queue-engine-for-salon/apps/web/.next/cache /home/ubuntu/queue-engine-for-salon/apps/web/.next.new /tmp/web-next.tar.gz
+            echo '✅ VPS cache cleared cleanly (running apps untouched).'
+          "
+
+      - name: Trigger Clean Production Deploy
+        if: inputs.trigger_clean_deploy == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "🚀 Dispatching clean deploy.yml run (purge_cache=true, deploy_target=all)..."
+          gh workflow run deploy.yml --repo "${{ github.repository }}" --ref main -f deploy_target=all -f purge_cache=true

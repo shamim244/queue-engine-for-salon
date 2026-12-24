@@ -1,5 +1,5 @@
 name: 'Deploy Backend'
-description: 'Runs runner quality gate, applies zero-data-loss DB migrations, and executes rolling PM2 reloads'
+description: 'Runs runner quality gate with Bun cache & auto-purge fallback, applies zero-data-loss DB migrations, and executes rolling PM2 reloads'
 
 inputs:
   ec2_user:
@@ -12,6 +12,10 @@ inputs:
     description: 'Path to repository on VPS'
     required: false
     default: '/home/ubuntu/queue-engine-for-salon'
+  purge_cache:
+    description: 'Bypass and purge cached Bun packages before installing'
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -21,11 +25,31 @@ runs:
       with:
         bun-version: latest
 
+    - name: Restore Bun Package Cache
+      if: inputs.purge_cache != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'package.json', 'apps/*/package.json') }}
+        restore-keys: |
+          bun-${{ runner.os }}-
+
     - name: Run Backend Quality Gate Tests
       shell: bash
       run: |
+        if [ "${{ inputs.purge_cache }}" = "true" ]; then
+          echo "🧹 purge_cache=true: clearing runner Bun cache..."
+          rm -rf ~/.bun/install/cache
+        fi
+
+        echo "📦 Installing dependencies (90s cache guard)..."
+        if ! timeout 90 bun install; then
+          echo "⚠️ Cached bun install failed or timed out — auto-purging ~/.bun/install/cache and retrying clean install..."
+          rm -rf ~/.bun/install/cache node_modules apps/*/node_modules
+          bun install --no-cache
+        fi
+
         echo "🧪 Running Backend Quality Gate tests on runner..."
-        bun install
         bun test apps/api/test --parallel=1 --bail
         echo "✅ Backend Quality Gate passed."
 
@@ -38,8 +62,17 @@ runs:
           export PATH=\"\$HOME/.bun/bin:\$HOME/.local/bin:/usr/local/bin:\$PATH\"
           cd ${{ inputs.repo_dir }}
 
+          if [ '${{ inputs.purge_cache }}' = 'true' ]; then
+            echo '🧹 purge_cache=true: clearing VPS Bun cache...'
+            rm -rf ~/.bun/install/cache
+          fi
+
           echo '📦 Ensuring dependencies are up to date...'
-          bun install
+          if ! timeout 90 bun install; then
+            echo '⚠️ VPS bun install failed or timed out — auto-purging VPS Bun cache and retrying...'
+            rm -rf ~/.bun/install/cache
+            bun install --no-cache
+          fi
 
           echo '📊 Checking database migration status...'
           bun run db:status

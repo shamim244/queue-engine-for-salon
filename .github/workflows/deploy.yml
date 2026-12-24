@@ -10,6 +10,10 @@ on:
         default: 'auto-detect'
         type: choice
         options: ['auto-detect', 'gateway-only', 'backend-only', 'frontend-only', 'all']
+      purge_cache:
+        description: 'Bypass and purge cached Bun & Next.js build caches'
+        default: false
+        type: boolean
 
 concurrency:
   group: production-deploy
@@ -25,6 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - name: Detect Changed Components
         id: changes
         uses: ./.github/actions/detect-changes
@@ -32,35 +37,52 @@ jobs:
           override: ${{ inputs.deploy_target || github.event.inputs.deploy_target || 'auto-detect' }}
           before_sha: ${{ github.event.before || '' }}
           after_sha: ${{ github.sha }}
+
       - name: Configure SSH Key
         if: steps.changes.outputs.run_any == 'true'
         uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.EC2_SSH_KEY }}
+
       - name: Add Server Host to Known Hosts
         if: steps.changes.outputs.run_any == 'true'
         run: mkdir -p ~/.ssh && ssh-keyscan -H ${{ secrets.EC2_HOST }} >> ~/.ssh/known_hosts
+
       - name: Pull Latest Changes on VPS
         if: steps.changes.outputs.run_any == 'true'
-        run: ssh ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} "cd /home/ubuntu/queue-engine-for-salon && git checkout -- apps/web/next-env.d.ts && git pull origin main"
+        run: |
+          ssh ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} "
+            set -e
+            cd /home/ubuntu/queue-engine-for-salon
+            git rev-parse HEAD > /tmp/eq_prev_commit || true
+            git checkout -- apps/web/next-env.d.ts || true
+            git checkout main
+            git pull --ff-only origin main
+          "
+
       - name: Deploy Gateway
         if: steps.changes.outputs.run_gateway == 'true'
         uses: ./.github/actions/deploy-gateway
         with:
           ec2_user: ${{ secrets.EC2_USER }}
           ec2_host: ${{ secrets.EC2_HOST }}
+
       - name: Deploy Backend
         if: steps.changes.outputs.run_backend == 'true'
         uses: ./.github/actions/deploy-backend
         with:
           ec2_user: ${{ secrets.EC2_USER }}
           ec2_host: ${{ secrets.EC2_HOST }}
+          purge_cache: ${{ inputs.purge_cache == true && 'true' || 'false' }}
+
       - name: Deploy Frontend
         if: steps.changes.outputs.run_frontend == 'true'
         uses: ./.github/actions/deploy-frontend
         with:
           ec2_user: ${{ secrets.EC2_USER }}
           ec2_host: ${{ secrets.EC2_HOST }}
+          purge_cache: ${{ inputs.purge_cache == true && 'true' || 'false' }}
+
       - name: Final Health & Smoke Test
         if: steps.changes.outputs.run_any == 'true'
         run: |
