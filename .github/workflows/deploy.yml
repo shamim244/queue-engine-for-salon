@@ -24,12 +24,14 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Detect Changed Components
         id: changes
         uses: ./.github/actions/detect-changes
         with:
           override: ${{ inputs.deploy_target || github.event.inputs.deploy_target || 'auto-detect' }}
+          before_sha: ${{ github.event.before || '' }}
+          after_sha: ${{ github.sha }}
       - name: Configure SSH Key
         if: steps.changes.outputs.run_any == 'true'
         uses: webfactory/ssh-agent@v0.9.0

@@ -6,6 +6,14 @@ inputs:
     description: 'Deployment target override (auto-detect, gateway-only, backend-only, frontend-only, all)'
     required: false
     default: 'auto-detect'
+  before_sha:
+    description: 'Previous commit SHA from push event'
+    required: false
+    default: ''
+  after_sha:
+    description: 'Target commit SHA'
+    required: false
+    default: ''
 
 outputs:
   run_gateway:
@@ -53,7 +61,14 @@ runs:
             RUN_FRONTEND="true"
             ;;
           "auto-detect"|*)
-            DIFF=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "ALL")
+            BEFORE="${{ inputs.before_sha }}"
+            AFTER="${{ inputs.after_sha }}"
+            if [ -z "$AFTER" ]; then AFTER="HEAD"; fi
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              DIFF=$(git diff --name-only "$BEFORE" "$AFTER" 2>/dev/null || echo "ALL")
+            else
+              DIFF=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "ALL")
+            fi
             echo "=== Changed Files Detected ==="
             echo "$DIFF"
 

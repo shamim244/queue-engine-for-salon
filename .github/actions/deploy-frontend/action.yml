@@ -1,5 +1,5 @@
 name: 'Deploy Frontend'
-description: 'Compiles Next.js production bundle via Turbopack and executes zero-downtime PM2 reload'
+description: 'Builds Next.js bundle on GitHub runner with .next/cache, ships tarball to VPS, and atomically reloads PM2'
 
 inputs:
   ec2_user:
@@ -16,25 +16,62 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Deploy Frontend to VPS
+    - name: Setup Bun Runtime on Runner
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: latest
+
+    - name: Restore Next.js Build Cache
+      uses: actions/cache@v4
+      with:
+        path: apps/web/.next/cache
+        key: nextjs-${{ runner.os }}-${{ hashFiles('bun.lock', 'apps/web/package.json', 'apps/web/next.config.ts') }}-${{ github.sha }}
+        restore-keys: |
+          nextjs-${{ runner.os }}-${{ hashFiles('bun.lock', 'apps/web/package.json', 'apps/web/next.config.ts') }}-
+          nextjs-${{ runner.os }}-
+
+    - name: Build & Package Frontend on Runner
       shell: bash
       run: |
-        echo "🌐 Connecting to VPS for frontend deployment..."
+        echo "📦 Installing dependencies on fast runner..."
+        bun install
+        rm -f apps/web/.next/lock
+        echo "🏗️ Compiling Next.js production build via Turbopack..."
+        INTERNAL_API_URL=http://127.0.0.1:8000 bun run build:frontend
+        echo "📦 Packing compiled .next output (excluding build cache)..."
+        tar --exclude='cache' -czf /tmp/web-next.tar.gz -C apps/web/.next .
+        ls -lh /tmp/web-next.tar.gz
+
+    - name: Upload Compiled Frontend Bundle to VPS
+      shell: bash
+      run: |
+        echo "🚚 Uploading compiled Next.js artifact to VPS..."
+        scp -o StrictHostKeyChecking=no /tmp/web-next.tar.gz ${{ inputs.ec2_user }}@${{ inputs.ec2_host }}:/tmp/web-next.tar.gz
+
+    - name: Deploy Frontend Bundle & Reload PM2 on VPS
+      shell: bash
+      run: |
+        echo "🌐 Connecting to VPS for atomic frontend swap..."
         ssh ${{ inputs.ec2_user }}@${{ inputs.ec2_host }} "
           set -e
           export PATH=\"\$HOME/.bun/bin:\$HOME/.local/bin:/usr/local/bin:\$PATH\"
           cd ${{ inputs.repo_dir }}
 
-          echo '📦 Ensuring dependencies are up to date...'
+          echo '📦 Syncing dependencies on VPS...'
           bun install
 
-          echo '🧹 Clearing any stale Next.js build lock from prior interrupted runs...'
-          pkill -f "next build" || true
-          sleep 1
-          rm -f apps/web/.next/lock
+          echo '⚡ Stopping any leftover build process and staging new .next bundle...'
+          pkill -f 'next build' || true
+          rm -rf apps/web/.next.new apps/web/.next.old
+          mkdir -p apps/web/.next.new
+          tar -xzf /tmp/web-next.tar.gz -C apps/web/.next.new
+          rm -f /tmp/web-next.tar.gz
 
-          echo '🏗️ Compiling Next.js production build via Turbopack...'
-          bun run build:frontend
+          if [ -d apps/web/.next ]; then
+            mv apps/web/.next apps/web/.next.old
+          fi
+          mv apps/web/.next.new apps/web/.next
+          rm -rf apps/web/.next.old
 
           echo '⚡ Reloading worker salon-frontend (:3000)...'
           (pm2 reload salon-frontend --update-env || pm2 start ecosystem.config.cjs --only salon-frontend)
