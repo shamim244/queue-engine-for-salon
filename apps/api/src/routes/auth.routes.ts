@@ -7,15 +7,19 @@ import { websocketHub } from '../websocket/hub';
 import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { uniquenessService } from '../security/uniqueness.service';
-import { requireAuthRole } from '../security/route-auth';
+import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+
+const OWNER_STAFF_ROLES = ['SALON_OWNER', 'BRANCH_MANAGER', 'SUPER_ADMIN'] as const;
+const TEAM_VIEW_ROLES = ['SALON_OWNER', 'BRANCH_MANAGER', 'STAFF', 'SUPER_ADMIN'] as const;
 
 function hasTenantStaffAccess(
-  actor: { id: string; role: string; salonId?: string | null; organizationId?: string | null },
+  actor: { id: string; role: string; salonId?: string | null; organizationId?: string | null; branches?: Array<{ id: string }> },
   targetSalonId?: string | null,
   targetOrgId?: string | null
 ): boolean {
   if (actor.role === 'SUPER_ADMIN') return true;
   if (targetSalonId && actor.salonId && actor.salonId === targetSalonId) return true;
+  if (targetSalonId && Array.isArray(actor.branches) && actor.branches.some((b) => b.id === targetSalonId)) return true;
   if (targetOrgId && actor.organizationId && actor.organizationId === targetOrgId) return true;
   return false;
 }
@@ -335,7 +339,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+      [...OWNER_STAFF_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -423,7 +427,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'STAFF', 'SUPER_ADMIN']
+      [...TEAM_VIEW_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -443,7 +447,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'STAFF', 'SUPER_ADMIN']
+      [...TEAM_VIEW_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -480,7 +484,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+      [...OWNER_STAFF_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -548,7 +552,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+      [...OWNER_STAFF_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -587,7 +591,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN']
+      [...OWNER_STAFF_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -680,7 +684,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       headers as Record<string, string | undefined>,
       cookie as Record<string, { value?: unknown }>,
       set,
-      ['OWNER', 'MANAGER', 'STAFF', 'SUPER_ADMIN']
+      [...TEAM_VIEW_ROLES]
     );
     if (!guard.ok) return guard.body;
 
@@ -695,23 +699,27 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
         set.status = 400;
         return { success: false, message: 'salonId and stylistId are required' };
       }
-      if (!hasTenantStaffAccess(guard.user, salonId, null)) {
+      const targetSalon =
+        (await repository.getSalonBySlug(salonId)) ||
+        (await repository.getAllSalons()).find((s) => s.id === salonId);
+      const resolvedSalonId = targetSalon ? targetSalon.id : salonId;
+      if (!isAuthorizedSalonStaff(guard.user, resolvedSalonId, targetSalon)) {
         set.status = 403;
         return { success: false, message: 'Forbidden: Cross-tenant service calibration denied' };
       }
 
-      await repository.saveStylistServiceDurations(salonId, stylistId, overrides);
+      await repository.saveStylistServiceDurations(resolvedSalonId, stylistId, overrides);
 
       // Recalculate queue wait times and broadcast
-      await queueEngine.recalculateQueue(salonId);
-      const activeTickets = await repository.getActiveTickets(salonId);
-      websocketHub.broadcastToSalon(salonId, {
+      await queueEngine.recalculateQueue(resolvedSalonId);
+      const activeTickets = await repository.getActiveTickets(resolvedSalonId);
+      websocketHub.broadcastToSalon(resolvedSalonId, {
         type: 'QUEUE_UPDATED',
-        salonId,
+        salonId: resolvedSalonId,
         tickets: activeTickets,
         activeQueueCount: activeTickets.length,
         timestamp: new Date().toISOString(),
-      });
+      }, targetSalon?.slug);
 
       const updated = await repository.getStylistServiceDurations(stylistId);
       return { success: true, overrides: updated, message: 'Custom service durations saved successfully' };

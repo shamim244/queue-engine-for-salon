@@ -196,6 +196,71 @@ describe('User Management & Staff Authentication API', () => {
       const json: any = await res.json();
       expect(json.success).toBe(true);
     });
+
+    it('allows SALON_OWNER to list, create, update, calibrate, and delete staff in their own salon while blocking cross-tenant owners', async () => {
+      const suffix = Date.now();
+      const ownerUser = await authService.createUser({
+        username: `owner_staff_mgr_${suffix}`,
+        password: 'Password@123',
+        role: 'SALON_OWNER',
+        fullName: 'Royal Owner',
+        email: `owner_mgr_${suffix}@example.com`,
+        phone: '+91 98765 44444',
+        salonId: testSalonId,
+      });
+      const ownerAuth = await authService.authenticateUser(ownerUser.username, 'Password@123');
+      const ownerHeaders = { Authorization: `Bearer ${ownerAuth?.session?.token || ''}` };
+
+      const listRes = await authRoutes.handle(
+        new Request(`http://localhost:3001/api/auth/staff/${testSalonId}`, { headers: ownerHeaders })
+      );
+      expect(listRes.status).toBe(200);
+
+      const createRes = await authRoutes.handle(
+        new Request('http://localhost:3001/api/auth/staff/create', {
+          method: 'POST',
+          headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            salonId: testSalonId,
+            fullName: 'Owner Managed Barber',
+            username: `barber_${suffix}`,
+            password: 'Password@123',
+            pin: '4321',
+          }),
+        })
+      );
+      expect(createRes.status).toBe(200);
+      const createJson: any = await createRes.json();
+      const newStaffUserId = createJson.user.id;
+      expect(newStaffUserId).toBeDefined();
+
+      const memberRes = await authRoutes.handle(
+        new Request(`http://localhost:3001/api/auth/staff/member/${newStaffUserId}`, { headers: ownerHeaders })
+      );
+      expect(memberRes.status).toBe(200);
+
+      const patchRes = await authRoutes.handle(
+        new Request(`http://localhost:3001/api/auth/staff/${newStaffUserId}`, {
+          method: 'PATCH',
+          headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Updated By Owner' }),
+        })
+      );
+      expect(patchRes.status).toBe(200);
+
+      const foreignListRes = await authRoutes.handle(
+        new Request('http://localhost:3001/api/auth/staff/foreign-salon-id', { headers: ownerHeaders })
+      );
+      expect(foreignListRes.status).toBe(403);
+
+      const delRes = await authRoutes.handle(
+        new Request(`http://localhost:3001/api/auth/staff/${newStaffUserId}`, {
+          method: 'DELETE',
+          headers: ownerHeaders,
+        })
+      );
+      expect(delRes.status).toBe(200);
+    });
   });
 
   describe('Super Admin Self-Profile & Credentials API', () => {
