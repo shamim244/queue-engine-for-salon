@@ -240,14 +240,34 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
     }
   )
 
-  // 7c. Get Orders by Organization or Salon
+  // 7c. Get Orders by Organization or Salon (strictly authenticated & tenant-scoped)
   .get(
     '/orders',
-    async ({ query }) => {
+    async ({ query, headers, cookie, set }) => {
+      const auth = await requireAuthRole(headers as any, cookie as any, set, [
+        'SUPER_ADMIN',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+      ]);
+      if (!auth.ok) return auth.body;
+
+      let organizationId = query.organizationId;
+      if (auth.user.role !== 'SUPER_ADMIN') {
+        if (!auth.user.organizationId) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: No organization scope assigned' };
+        }
+        if (organizationId && organizationId !== auth.user.organizationId) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Cross-tenant order access denied' };
+        }
+        organizationId = auth.user.organizationId;
+      }
+
       const orders = await paymentRepo.getAllOrders({
         status: query.status,
         provider: query.provider,
-        organizationId: query.organizationId,
+        organizationId,
         limit: query.limit ? Number(query.limit) : 50,
       });
       return {
@@ -319,10 +339,20 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
     }
   )
 
-  // 10. Get Active Subscription for Organization
+  // 10. Get Active Subscription for Organization (authenticated & tenant-scoped)
   .get(
     '/subscriptions/:orgId',
-    async ({ params, set }) => {
+    async ({ params, headers, cookie, set }) => {
+      const auth = await requireAuthRole(headers as any, cookie as any, set, [
+        'SUPER_ADMIN',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+      ]);
+      if (!auth.ok) return auth.body;
+      if (auth.user.role !== 'SUPER_ADMIN' && auth.user.organizationId !== params.orgId) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant subscription access denied' };
+      }
       try {
         const subscription = await paymentRepo.getActiveSubscriptionByOrgId(params.orgId);
         return {
@@ -344,10 +374,17 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
     }
   )
 
-  // 11. Get Payment Order by ID
+  // 11. Get Payment Order by ID (authenticated & owner/tenant-scoped)
   .get(
     '/:id',
-    async ({ params, set }) => {
+    async ({ params, headers, cookie, set }) => {
+      const auth = await requireAuthRole(headers as any, cookie as any, set, [
+        'SUPER_ADMIN',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'CUSTOMER',
+      ]);
+      if (!auth.ok) return auth.body;
       try {
         const order = await paymentRepo.getOrderById(params.id);
         if (!order) {
@@ -356,6 +393,15 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
             success: false,
             message: `Payment order not found: ${params.id}`,
           };
+        }
+        const isOwner =
+          auth.user.role === 'SUPER_ADMIN' ||
+          (order.organizationId && auth.user.organizationId === order.organizationId) ||
+          (order.salonId && auth.user.salonId === order.salonId) ||
+          (order.customerId && auth.user.id === order.customerId);
+        if (!isOwner) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Order access denied' };
         }
         return {
           success: true,

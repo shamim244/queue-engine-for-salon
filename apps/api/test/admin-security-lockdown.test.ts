@@ -69,9 +69,18 @@ describe('Admin & Financial Route Security Lockdown (Fail-Closed)', () => {
     expect((await app.handle(new Request('http://localhost/api/admin/users'))).status).toBe(401);
   });
 
-  it('rejects unauthenticated access to payment admin, plan mutation, and wallet credit routes (401)', async () => {
+  it('rejects unauthenticated access to payment admin, orders, subscription, plan mutation, and wallet credit routes (401)', async () => {
     expect(
       (await app.handle(new Request('http://localhost/api/payments/admin/pending'))).status
+    ).toBe(401);
+    expect(
+      (await app.handle(new Request('http://localhost/api/payments/orders?limit=abc'))).status
+    ).toBe(401);
+    expect(
+      (await app.handle(new Request('http://localhost/api/payments/subscriptions/org-fake'))).status
+    ).toBe(401);
+    expect(
+      (await app.handle(new Request('http://localhost/api/payments/order-fake'))).status
     ).toBe(401);
 
     expect(

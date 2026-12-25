@@ -386,20 +386,26 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       expect(verifyJson.status).toBe('COMPLETED');
       expect(verifyJson.transactionRef).toContain('CASH-');
 
-      // Check order via GET /api/payments/:id
+      // Check order via GET /api/payments/:id (authenticated)
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+      const adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
+
       const getOrderRes = await app.handle(
         new Request(`http://localhost/api/payments/${orderId}`, {
           method: 'GET',
+          headers: adminHeaders,
         })
       );
       expect(getOrderRes.status).toBe(200);
       const getOrderJson = await getOrderRes.json();
       expect(getOrderJson.order.status).toBe('COMPLETED');
 
-      // Check active subscription via GET /api/payments/subscriptions/:orgId
+      // Check active subscription via GET /api/payments/subscriptions/:orgId (authenticated)
       const getSubRes = await app.handle(
         new Request(`http://localhost/api/payments/subscriptions/${org.id}`, {
           method: 'GET',
+          headers: adminHeaders,
         })
       );
       expect(getSubRes.status).toBe(200);
