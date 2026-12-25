@@ -43,6 +43,25 @@ import { Badge } from "@/components/ui/badge";
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+
+  // If on admin login page, bypass layout shell and AuthGuard
+  if (
+    pathname?.includes("/login") ||
+    pathname === "/admin-login" ||
+    pathname?.startsWith("/admin-login/")
+  ) {
+    return <>{children}</>;
+  }
+
+  return (
+    <AuthGuard requiredRole="SUPER_ADMIN">
+      <AdminShell>{children}</AdminShell>
+    </AuthGuard>
+  );
+}
+
+function AdminShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const router = useRouter();
   const { user, logout } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -125,11 +144,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   useEffect(() => {
     setIsMobileMenuOpen(false);
   }, [pathname]);
-
-  // If on admin login page, bypass layout shell and AuthGuard
-  if (pathname?.includes("/login")) {
-    return <>{children}</>;
-  }
 
   const handleLogout = async () => {
     try {
@@ -791,9 +805,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
         {/* Page Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-8 max-w-7xl">
-          <AuthGuard requiredRole="SUPER_ADMIN">
-            {children}
-          </AuthGuard>
+          {children}
         </main>
       </div>
     </div>

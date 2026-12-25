@@ -4,6 +4,7 @@ import { renderToString } from "react-dom/server";
 import path from "node:path";
 
 // Mock next/navigation
+let currentPathname = "/admin";
 mock.module("next/navigation", () => ({
   useRouter: () => ({
     push: mock((_url: string) => {}),
@@ -11,7 +12,7 @@ mock.module("next/navigation", () => ({
     prefetch: mock(() => {}),
     back: mock(() => {}),
   }),
-  usePathname: () => "/admin",
+  usePathname: () => currentPathname,
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -49,6 +50,7 @@ describe("Admin Layout & Lucide Module Resolution", () => {
   });
 
   it("renders AdminLayout cleanly with navigation items, headers, and Lucide Chevron icons", () => {
+    currentPathname = "/admin";
     const html = renderToString(
       <AuthContext.Provider value={mockAuthAdmin}>
         <AdminLayout>
@@ -68,6 +70,83 @@ describe("Admin Layout & Lucide Module Resolution", () => {
     expect(html).toContain("lucide-chevron-right");
     expect(html).toContain("/admin/profile");
     expect(html).toContain("admin@engineque.com");
+  });
+
+  it("hides all admin chrome and role strings when rendered for SALON_OWNER or CUSTOMER", () => {
+    currentPathname = "/admin";
+    const forbiddenChrome = [
+      "Tenant Salons",
+      "User Directory",
+      "Onboard Salon",
+      "Salon Wallets",
+      "Payments & Gateway",
+      "Payments &amp; Gateway",
+      "All Transactions",
+      "Audit Trail",
+      "Subscription Plans",
+      "Bun Core :3001",
+      "System Overview",
+      "Super Admin",
+      "Current Role",
+      "Required Role",
+      "SALON_OWNER",
+      "SUPER_ADMIN",
+      "BRANCH_MANAGER",
+      "STAFF",
+      "CUSTOMER",
+      "Admin Dashboard Content",
+    ];
+
+    for (const [role, expectedHome] of [
+      ["SALON_OWNER", "/owner"],
+      ["CUSTOMER", "/me"],
+    ] as const) {
+      const mockAuthDenied: any = {
+        ...mockAuthAdmin,
+        user: {
+          id: `user-${role.toLowerCase()}`,
+          username: "unauthorized",
+          role,
+        },
+        token: "mock-denied-token",
+      };
+
+      const html = renderToString(
+        <AuthContext.Provider value={mockAuthDenied}>
+          <AdminLayout>
+            <div data-testid="child-content">Admin Dashboard Content</div>
+          </AdminLayout>
+        </AuthContext.Provider>
+      );
+
+      expect(html).toContain("Access Restricted");
+      expect(html).toContain("Go Back to Home");
+      expect(html).toContain(`href="${expectedHome}"`);
+      for (const token of forbiddenChrome) {
+        expect(html).not.toContain(token);
+      }
+    }
+  });
+
+  it("bypasses admin shell and AuthGuard on /admin/login and /admin-login", () => {
+    const mockAuthAnon: any = {
+      ...mockAuthAdmin,
+      user: null,
+      token: null,
+    };
+
+    for (const loginPath of ["/admin/login", "/admin-login"]) {
+      currentPathname = loginPath;
+      const html = renderToString(
+        <AuthContext.Provider value={mockAuthAnon}>
+          <AdminLayout>
+            <div>Login Form</div>
+          </AdminLayout>
+        </AuthContext.Provider>
+      );
+      expect(html).toBe("<div>Login Form</div>");
+    }
+    currentPathname = "/admin";
   });
 
   it("renders AdminProfilePage cleanly with profile and password forms", () => {

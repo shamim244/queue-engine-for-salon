@@ -197,7 +197,7 @@ describe("Enterprise Unified Authentication & Protected Route Guard System", () 
       expect(html).not.toContain("Admin Secret Area");
     });
 
-    it("should display authorization required banner with role mismatch info and switch account action", () => {
+    it("should display neutral access restricted screen without disclosing role names", () => {
       currentPathname = "/admin/billing";
       const mockAuth = createMockAuthContext({
         isLoading: false,
@@ -221,9 +221,18 @@ describe("Enterprise Unified Authentication & Protected Route Guard System", () 
 
       const html = renderToString(tree);
       expect(html).toContain("Access Restricted");
-      expect(html).toContain("STAFF");
-      expect(html).toContain("SUPER_ADMIN");
+      expect(html).toContain("Go Back to Home");
+      expect(html).toContain('href="/staff"');
       expect(html).toContain("Switch Account");
+      expect(html).toContain("min-h-screen");
+      expect(html).not.toContain("Current Role");
+      expect(html).not.toContain("Required Role");
+      expect(html).not.toContain("SALON_OWNER");
+      expect(html).not.toContain("SUPER_ADMIN");
+      expect(html).not.toContain("BRANCH_MANAGER");
+      expect(html).not.toContain("STAFF");
+      expect(html).not.toContain("CUSTOMER");
+      expect(html).not.toContain("/admin");
       expect(html).not.toContain("Admin Billing Records");
     });
 
@@ -346,6 +355,13 @@ describe("Enterprise Unified Authentication & Protected Route Guard System", () 
       );
       const staffHtml = renderToString(staffTree);
       expect(staffHtml).toContain("Access Restricted");
+      expect(staffHtml).not.toContain("Current Role");
+      expect(staffHtml).not.toContain("Required Role");
+      expect(staffHtml).not.toContain("SUPER_ADMIN");
+      expect(staffHtml).not.toContain("SALON_OWNER");
+      expect(staffHtml).not.toContain("BRANCH_MANAGER");
+      expect(staffHtml).not.toContain("STAFF");
+      expect(staffHtml).not.toContain("CUSTOMER");
       expect(staffHtml).not.toContain("Salon Owner Hub Content");
     });
   });
@@ -426,6 +442,20 @@ describe("Enterprise Unified Authentication & Protected Route Guard System", () 
       const html = renderToString(tree);
       expect(html).toContain("Access Restricted");
       expect(html).not.toContain("Admin Dashboard View");
+      expect(html).not.toContain("Tenant Salons");
+      expect(html).not.toContain("User Directory");
+      expect(html).not.toContain("Onboard Salon");
+      expect(html).not.toContain("Salon Wallets");
+      expect(html).not.toContain("Payments &amp; Gateway");
+      expect(html).not.toContain("Payments & Gateway");
+      expect(html).not.toContain("All Transactions");
+      expect(html).not.toContain("Audit Trail");
+      expect(html).not.toContain("Subscription Plans");
+      expect(html).not.toContain("Bun Core :3001");
+      expect(html).not.toContain("System Overview");
+      expect(html).not.toContain("Super Admin");
+      expect(html).not.toContain("STAFF");
+      expect(html).not.toContain("SUPER_ADMIN");
     });
   });
 

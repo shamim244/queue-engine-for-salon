@@ -4,9 +4,8 @@ import React, { useEffect } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
-import { Lock, ShieldAlert, Loader2, ArrowRight, RefreshCw } from "lucide-react";
+import { Lock, ShieldAlert, Loader2, ArrowRight, RefreshCw, Home } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 
 export type AllowedRole = "SUPER_ADMIN" | "SALON_OWNER" | "STAFF" | "CUSTOMER" | "PARTNER";
@@ -172,23 +171,24 @@ export function AuthGuard({ children, requiredRole }: AuthGuardProps) {
   const router = useRouter();
   const pathname = usePathname();
 
-  // Never guard or redirect when already rendering a login portal
-  if (pathname?.includes("/login")) {
-    return <>{children}</>;
-  }
-
+  const isLoginRoute = Boolean(pathname?.includes("/login"));
   const redirectUrl = getLoginRedirectForPath(pathname);
 
   useEffect(() => {
-    if (!isLoading && !user) {
+    if (!isLoginRoute && !isLoading && !user) {
       router.push(redirectUrl);
     }
-  }, [isLoading, user, redirectUrl, router]);
+  }, [isLoginRoute, isLoading, user, redirectUrl, router]);
+
+  // Never guard or redirect when already rendering a login portal
+  if (isLoginRoute) {
+    return <>{children}</>;
+  }
 
   // State 1: Resolving authentication
   if (isLoading) {
     return (
-      <div className="min-h-[50vh] flex flex-col items-center justify-center p-8 space-y-4" role="status">
+      <div className="min-h-screen w-full bg-slate-950 flex flex-col items-center justify-center p-8 space-y-4" role="status">
         <div className="relative">
           <div className="h-12 w-12 rounded-full border-2 border-blue-500/20 border-t-blue-500 animate-spin" />
           <Loader2 className="h-6 w-6 text-blue-400 absolute inset-0 m-auto animate-pulse" />
@@ -204,7 +204,7 @@ export function AuthGuard({ children, requiredRole }: AuthGuardProps) {
   // State 2: Unauthenticated
   if (!user) {
     return (
-      <div className="min-h-[60vh] flex items-center justify-center p-4">
+      <div className="min-h-screen w-full bg-slate-950 flex items-center justify-center p-4">
         <Card className="max-w-md w-full border-rose-900/40 bg-slate-900/90 shadow-2xl shadow-rose-950/20">
           <CardHeader className="text-center pb-4">
             <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center mb-2">
@@ -222,7 +222,7 @@ export function AuthGuard({ children, requiredRole }: AuthGuardProps) {
             <div className="pt-2">
               <Link
                 href={redirectUrl}
-                className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium text-sm transition-colors shadow-lg shadow-blue-600/25"
+                className="w-full min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium text-sm transition-colors shadow-lg shadow-blue-600/25"
               >
                 Sign In to Access
                 <ArrowRight className="w-4 h-4 ml-2" />
@@ -242,46 +242,39 @@ export function AuthGuard({ children, requiredRole }: AuthGuardProps) {
     : user.role === requiredRole;
 
   if (!isRoleAllowed) {
+    const homeRoute = getRoleDestination(user.role);
+
     return (
-      <div className="min-h-[60vh] flex items-center justify-center p-4">
-        <Card className="max-w-md w-full border-amber-800/40 bg-slate-900/90 shadow-2xl">
+      <div className="min-h-screen w-full bg-slate-950 flex items-center justify-center p-4">
+        <Card className="max-w-md w-full border-slate-800 bg-slate-900/95 shadow-2xl">
           <CardHeader className="text-center pb-4">
-            <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mb-2">
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center mb-2">
               <ShieldAlert className="w-6 h-6 text-amber-400" />
             </div>
             <CardTitle className="text-xl font-bold text-white">Access Restricted</CardTitle>
             <CardDescription className="text-slate-400 text-sm">
-              Your account permissions do not match the requirements for this portal.
+              You don&apos;t have permission to access this page.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50 space-y-2 text-xs">
-              <div className="flex justify-between items-center">
-                <span className="text-slate-400">Current Role:</span>
-                <Badge variant="outline" className="text-amber-400 border-amber-500/30">
-                  {user.role}
-                </Badge>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-slate-400">Required Role:</span>
-                <Badge variant="purple" className="text-purple-300">
-                  {Array.isArray(requiredRole) ? requiredRole.join(" / ") : requiredRole}
-                </Badge>
-              </div>
-            </div>
-            <div className="space-y-2 pt-2">
-              <Button
-                variant="outline"
-                className="w-full border-slate-700 hover:bg-slate-800 text-white"
-                onClick={async () => {
-                  await logout();
-                  router.push(redirectUrl);
-                }}
-              >
-                <RefreshCw className="w-4 h-4 mr-2" />
-                Switch Account
-              </Button>
-            </div>
+          <CardContent className="space-y-3 pt-2">
+            <Link
+              href={homeRoute}
+              className="w-full min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium text-sm transition-colors"
+            >
+              <Home className="w-4 h-4 mr-2" />
+              Go Back to Home
+            </Link>
+            <Button
+              variant="outline"
+              className="w-full min-h-[44px] border-slate-700 hover:bg-slate-800 text-slate-100"
+              onClick={async () => {
+                await logout();
+                router.push(redirectUrl);
+              }}
+            >
+              <RefreshCw className="w-4 h-4 mr-2" />
+              Switch Account
+            </Button>
           </CardContent>
         </Card>
       </div>
