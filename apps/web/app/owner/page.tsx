@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api } from "@/lib/api";
 import type { Ticket, PaymentOrder, Salon } from "@/lib/api";
 import { useSalonSocket } from "@/lib/socket";
@@ -36,7 +37,7 @@ import {
 
 function OwnerDashboardContent() {
   const searchParams = useSearchParams();
-  const { salon, setSelectedSalon } = useAuth();
+  const { user, salon, branches, setSelectedSalon } = useAuth();
 
   const [metrics, setMetrics] = useState({
     todayServedCount: 0,
@@ -64,18 +65,24 @@ function OwnerDashboardContent() {
     setTimeout(() => setToast(null), 4000);
   };
 
-  const paramSlug = searchParams.get("salon");
-  const currentSlug = paramSlug || salon?.slug || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
   const [currentSalon, setCurrentSalon] = useState<Salon | null>(null);
 
   const refreshData = useCallback(async () => {
-    if (!currentSlug) return;
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     try {
       const salonRes = await api.salons.get(currentSlug);
-      if (salonRes.salon) {
-        setCurrentSalon(salonRes.salon);
-        setSelectedSalon(salonRes.salon);
-      }
+      if (!salonRes.salon) return;
+      setCurrentSalon(salonRes.salon);
+      setSelectedSalon(salonRes.salon);
       const [metricsRes, queueRes] = await Promise.all([
         api.salons.getMetrics(salonRes.salon.id),
         api.queue.getActive(salonRes.salon.id),

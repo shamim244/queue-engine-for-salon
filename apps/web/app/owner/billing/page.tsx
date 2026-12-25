@@ -3,6 +3,7 @@
 import React, { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api } from "@/lib/api";
 import type { Organization, SubscriptionPlan, BillingCycle, OrganizationSubscription, PaymentOrder } from "@/lib/api";
 import { formatCurrency } from "@/lib/utils";
@@ -57,7 +58,7 @@ export function getCyclePrice(p: SubscriptionPlan, cycle: BillingCycle): number 
 
 function OwnerBillingContent() {
   const searchParams = useSearchParams();
-  const { salon } = useAuth();
+  const { user, salon, branches } = useAuth();
 
   const [org, setOrg] = useState<Organization | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
@@ -80,9 +81,18 @@ function OwnerBillingContent() {
     amount: number;
   } | null>(null);
 
-  const currentSlug = salon?.slug || searchParams.get("salon") || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
 
   useEffect(() => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     async function loadData() {
       try {
         const [salonRes, plansRes] = await Promise.all([

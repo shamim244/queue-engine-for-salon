@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2, ExternalLink, Save, Sparkles } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api, type Salon } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -16,8 +17,13 @@ export interface ToastNotice {
 
 export function useOwnerSalonData() {
   const searchParams = useSearchParams();
-  const { salon: authSalon, setSelectedSalon } = useAuth();
-  const currentSlug = authSalon?.slug || searchParams.get("salon") || "ramesh-barber";
+  const { user, salon: authSalon, branches, setSelectedSalon } = useAuth();
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const [salon, setSalon] = useState<Salon | null>(null);
   const [loading, setLoading] = useState(true);
@@ -33,6 +39,10 @@ export function useOwnerSalonData() {
   );
 
   useEffect(() => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     async function load() {
       try {

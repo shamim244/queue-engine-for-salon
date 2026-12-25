@@ -154,10 +154,14 @@ describe("Portal Shell Isolation", () => {
 
     expect(html).toContain("owner-child-content");
     expect(html).toContain("Salon Owner");
+    expect(html).toContain("Test Salon Branch");
     expect(html).toContain("Live Station");
     expect(html).toContain("Staff &amp; Users");
     expect(html).toContain("Services &amp; Catalog");
     expect(html).toContain("Bank Payouts (97%)");
+    expect(html).not.toContain("Active Branch &amp; Mode");
+    expect(html).not.toContain("Switch Branch Location");
+    expect(html).not.toContain("Select Branch");
   });
 
   it("keeps /owner/login bypass untouched", () => {

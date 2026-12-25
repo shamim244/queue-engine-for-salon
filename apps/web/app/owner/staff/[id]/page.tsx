@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api, type Salon, type AuthUser, type Stylist, type Ticket } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -38,10 +39,15 @@ function EditStaffContent() {
   const params = useParams();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { salon: authSalon } = useAuth();
+  const { user: authUser, salon: authSalon, branches } = useAuth();
 
   const userId = params?.id as string;
-  const currentSlug = searchParams.get("salon") || authSalon?.slug || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    authUser,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
 
   // Data loading states
   const [loading, setLoading] = useState(true);
@@ -105,7 +111,10 @@ function EditStaffContent() {
   };
 
   const loadData = async () => {
-    if (!userId) return;
+    if (!userId || !currentSlug) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setServerError(null);
 

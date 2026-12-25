@@ -4,6 +4,7 @@ import React, { useEffect, useState, Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { AuthGuard } from "@/components/auth-guard";
 import { api } from "@/lib/api";
 import type { Salon } from "@/lib/api";
@@ -49,7 +50,11 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user, salon, setSelectedSalon, logout } = useAuth();
+  const { user, salon, branches, setSelectedSalon, logout } = useAuth();
+  const isSuperAdmin = user?.role === "SUPER_ADMIN";
+  const requestedSlug = searchParams.get("salon");
+  const currentSlug = resolveAuthorizedOwnerSlug(user, salon, requestedSlug, branches);
+  const salonQuery = currentSlug ? `?salon=${encodeURIComponent(currentSlug)}` : "";
 
   const [salonsList, setSalonsList] = useState<Salon[]>([]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -92,31 +97,56 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
     };
   }, [isMobileMenuOpen]);
 
-  // Fetch available salons for the multi-branch dropdown
+  // Fetch available salons ONLY for SUPER_ADMIN; non-admins stay strictly within their own salon/branches
   useEffect(() => {
-    api.salons.getAll().then((data) => {
-      setSalonsList(data || []);
-      const paramSlug = searchParams.get("salon");
-      if (paramSlug && (!salon || salon.slug !== paramSlug)) {
-        const found = data.find((s) => s.slug === paramSlug || s.id === paramSlug);
-        if (found) setSelectedSalon(found);
-      } else if (!salon && data.length > 0) {
-        setSelectedSalon(data[0]);
-      }
-    });
-  }, [searchParams, salon, setSelectedSalon]);
+    if (!user) return;
+    if (isSuperAdmin) {
+      api.salons.getAll().then((data) => {
+        const list = data || [];
+        setSalonsList(list);
+        if (requestedSlug && (!salon || salon.slug !== requestedSlug)) {
+          const found = list.find((s) => s.slug === requestedSlug || s.id === requestedSlug);
+          if (found) setSelectedSalon(found);
+        } else if (!salon && list.length > 0) {
+          setSelectedSalon(list[0]);
+        }
+      });
+      return;
+    }
 
-  const currentSlug = salon?.slug || "ramesh-barber";
+    setSalonsList([]);
+    const ownBranches = branches.length > 0 ? branches : salon ? [salon] : [];
+    if (requestedSlug) {
+      const matched = ownBranches.find(
+        (b) => b.slug === requestedSlug || b.id === requestedSlug
+      );
+      if (matched && (!salon || salon.id !== matched.id)) {
+        setSelectedSalon(matched);
+      }
+    } else if (!salon && ownBranches.length > 0) {
+      setSelectedSalon(ownBranches[0]);
+    }
+  }, [isSuperAdmin, user, requestedSlug, salon, branches, setSelectedSalon]);
+
+  // Immediately replace tampered ?salon= URLs for non-admin users with their canonical authorized slug
+  useEffect(() => {
+    if (isSuperAdmin || !user || !currentSlug) return;
+    if (requestedSlug && requestedSlug !== currentSlug) {
+      const nextParams = new URLSearchParams(searchParams.toString());
+      nextParams.set("salon", currentSlug);
+      router.replace(`${pathname || "/owner"}?${nextParams.toString()}`);
+    }
+  }, [isSuperAdmin, user, requestedSlug, currentSlug, pathname, router, searchParams]);
 
   const navSections = [
     {
       title: "OPERATIONS",
       items: [
-        { label: "Dashboard", href: `/owner?salon=${currentSlug}`, icon: LayoutDashboard },
-        { label: "Live Station", href: `/owner/station?salon=${currentSlug}`, icon: Armchair },
-        { label: "Staff & Users", href: `/owner/staff?salon=${currentSlug}`, icon: Users },
-        { label: "Services & Catalog", href: `/owner/services?salon=${currentSlug}`, icon: Tag },
-        { label: "Appointment Policy", href: `/owner/appointments?salon=${currentSlug}`, icon: CalendarCheck },
+        { label: "Dashboard", href: `/owner${salonQuery}`, icon: LayoutDashboard },
+        { label: "Live Station", href: `/owner/station${salonQuery}`, icon: Armchair },
+        { label: "Staff & Users", href: `/owner/staff${salonQuery}`, icon: Users },
+        { label: "Services & Catalog", href: `/owner/services${salonQuery}`, icon: Tag },
+        { label: "Appointment Policy", href: `/owner/appointments${salonQuery}`, icon: CalendarCheck },
       ],
     },
     {
@@ -124,31 +154,31 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
       items: [
         {
           label: "Storefront & Settings",
-          href: `/owner/storefront?salon=${currentSlug}`,
+          href: `/owner/storefront${salonQuery}`,
           icon: Store,
           children: [
-            { label: "Brand & Landing", href: `/owner/storefront?salon=${currentSlug}`, icon: Sparkles },
-            { label: "Contact, Hours & UPI", href: `/owner/storefront/contact?salon=${currentSlug}`, icon: Phone },
-            { label: "Lounge & Wi-Fi", href: `/owner/storefront/lounge?salon=${currentSlug}`, icon: Wifi },
-            { label: "Queue Expiry & Timezone", href: `/owner/storefront/expiry?salon=${currentSlug}`, icon: Clock },
+            { label: "Brand & Landing", href: `/owner/storefront${salonQuery}`, icon: Sparkles },
+            { label: "Contact, Hours & UPI", href: `/owner/storefront/contact${salonQuery}`, icon: Phone },
+            { label: "Lounge & Wi-Fi", href: `/owner/storefront/lounge${salonQuery}`, icon: Wifi },
+            { label: "Queue Expiry & Timezone", href: `/owner/storefront/expiry${salonQuery}`, icon: Clock },
           ],
         },
-        { label: "Coupon Codes", href: `/owner/coupons?salon=${currentSlug}`, icon: TicketPercent },
-        { label: "Owner Referrals", href: `/owner/referrals?salon=${currentSlug}`, icon: Building2 },
-        { label: "Client Loyalty", href: `/owner/loyalty?salon=${currentSlug}`, icon: Gift },
+        { label: "Coupon Codes", href: `/owner/coupons${salonQuery}`, icon: TicketPercent },
+        { label: "Owner Referrals", href: `/owner/referrals${salonQuery}`, icon: Building2 },
+        { label: "Client Loyalty", href: `/owner/loyalty${salonQuery}`, icon: Gift },
       ],
     },
     {
       title: "MONETIZATION",
       items: [
-        { label: "Bank Payouts (97%)", href: `/owner/payouts?salon=${currentSlug}`, icon: Banknote },
-        { label: "Subscription & Tier", href: `/owner/billing?salon=${currentSlug}`, icon: CreditCard },
+        { label: "Bank Payouts (97%)", href: `/owner/payouts${salonQuery}`, icon: Banknote },
+        { label: "Subscription & Tier", href: `/owner/billing${salonQuery}`, icon: CreditCard },
       ],
     },
     {
       title: "HARDWARE & POSTERS",
       items: [
-        { label: "Print Mirror Posters", href: `/owner/links?salon=${currentSlug}`, icon: Printer },
+        { label: "Print Mirror Posters", href: `/owner/links${salonQuery}`, icon: Printer },
       ],
     },
   ];
@@ -189,61 +219,76 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        {/* 2. Multi-Branch Switcher in Sidebar Header */}
-        <div className="space-y-1.5">
-          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
-            Active Branch & Mode
-          </label>
-          <DropdownMenu>
-            <DropdownMenuTrigger className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-800/90 border border-slate-700/80 hover:border-slate-500 text-xs font-semibold text-white transition-all shadow-sm">
-              <div className="flex items-center gap-2 truncate text-left">
-                <Store className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                <span suppressHydrationWarning className="truncate">{salon?.name || "Select Branch"}</span>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <Badge
-                  variant="outline"
-                  className="text-[9px] px-1.5 py-0 border-slate-700 bg-slate-800 text-slate-300"
-                >
-                  {(salon?.stylists?.length || 1) === 1 ? "1 Chair" : `${salon?.stylists?.length || 1} Chairs`}
-                </Badge>
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              </div>
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent className="w-64 p-2 space-y-1">
-              <DropdownMenuLabel>Switch Branch Location</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {salonsList.map((s) => (
-                <DropdownMenuItem
-                  key={s.id}
-                  onClick={() => handleBranchSelect(s)}
-                  className={`w-full justify-between cursor-pointer ${
-                    salon?.id === s.id
-                      ? "bg-amber-500/10 text-amber-300 font-semibold border border-amber-500/20"
-                      : "text-slate-300"
-                  }`}
-                >
-                  <div className="truncate text-left">
-                    <p className="truncate text-white font-medium">{s.name}</p>
-                    <p className="text-[10px] text-slate-400">/s/{s.slug}</p>
-                  </div>
+        {/* 2. Salon Identity Badge (or Multi-Branch Switcher for SUPER_ADMIN only) */}
+        {isSuperAdmin ? (
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
+              Active Branch & Mode
+            </label>
+            <DropdownMenu>
+              <DropdownMenuTrigger className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-800/90 border border-slate-700/80 hover:border-slate-500 text-xs font-semibold text-white transition-all shadow-sm">
+                <div className="flex items-center gap-2 truncate text-left">
+                  <Store className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <span suppressHydrationWarning className="truncate">{salon?.name || "Select Branch"}</span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   <Badge
                     variant="outline"
-                    className="text-[9px] border-slate-700 bg-slate-800 text-slate-300"
+                    className="text-[9px] px-1.5 py-0 border-slate-700 bg-slate-800 text-slate-300"
                   >
-                    {(s.stylists?.length || 1) === 1 ? "1 Chair" : `${s.stylists?.length || 1} Chairs`}
+                    {(salon?.stylists?.length || 1) === 1 ? "1 Chair" : `${salon?.stylists?.length || 1} Chairs`}
                   </Badge>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                </div>
+              </DropdownMenuTrigger>
+
+              <DropdownMenuContent className="w-64 p-2 space-y-1">
+                <DropdownMenuLabel>Switch Branch Location</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {salonsList.map((s) => (
+                  <DropdownMenuItem
+                    key={s.id}
+                    onClick={() => handleBranchSelect(s)}
+                    className={`w-full justify-between cursor-pointer ${
+                      salon?.id === s.id
+                        ? "bg-amber-500/10 text-amber-300 font-semibold border border-amber-500/20"
+                        : "text-slate-300"
+                    }`}
+                  >
+                    <div className="truncate text-left">
+                      <p className="truncate text-white font-medium">{s.name}</p>
+                      <p className="text-[10px] text-slate-400">/s/{s.slug}</p>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className="text-[9px] border-slate-700 bg-slate-800 text-slate-300"
+                    >
+                      {(s.stylists?.length || 1) === 1 ? "1 Chair" : `${s.stylists?.length || 1} Chairs`}
+                    </Badge>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ) : (
+          <div className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-800/70 border border-slate-700/70 text-xs font-semibold text-white">
+            <div className="flex items-center gap-2 truncate text-left">
+              <Store className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span suppressHydrationWarning className="truncate">{salon?.name || "My Salon"}</span>
+            </div>
+            <Badge
+              variant="outline"
+              className="text-[9px] px-1.5 py-0 border-slate-700 bg-slate-800 text-slate-300 shrink-0"
+            >
+              {(salon?.stylists?.length || 1) === 1 ? "1 Chair" : `${salon?.stylists?.length || 1} Chairs`}
+            </Badge>
+          </div>
+        )}
 
         {/* 3. Launch Chair Station Shortcut Button */}
         <Link
-          href={`/s/${currentSlug}/station`}
-          target="_blank"
+          href={currentSlug ? `/s/${currentSlug}/station` : "/owner"}
+          target={currentSlug ? "_blank" : undefined}
           onClick={onItemClick}
           className="w-full px-3.5 py-2.5 rounded-xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 text-blue-300 text-xs font-bold flex items-center justify-between transition-colors shadow-sm"
         >
@@ -401,7 +446,7 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen bg-slate-950 flex flex-col md:flex-row text-slate-100">
       {/* 1. Mobile Top Navbar with 3-line Hamburger Menu */}
       <div className="md:hidden border-b border-slate-800 bg-slate-900/90 backdrop-blur px-4 py-3 flex items-center justify-between sticky top-0 z-40">
-        <Link href={`/owner?salon=${currentSlug}`} className="flex items-center gap-2.5">
+        <Link href={`/owner${salonQuery}`} className="flex items-center gap-2.5">
           <div className="h-8 w-8 rounded-xl bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center font-bold text-white shadow-md">
             <Scissors className="h-4 w-4" />
           </div>

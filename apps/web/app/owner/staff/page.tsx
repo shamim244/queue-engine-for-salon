@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api } from "@/lib/api";
 import type { Stylist, AuthUser, StaffLeave } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
@@ -39,7 +40,7 @@ import {
 function OwnerStaffContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { salon, setSelectedSalon } = useAuth();
+  const { user, salon, branches, setSelectedSalon } = useAuth();
 
   const [stylists, setStylists] = useState<Stylist[]>([]);
   const [staffUsers, setStaffUsers] = useState<AuthUser[]>([]);
@@ -73,9 +74,18 @@ function OwnerStaffContent() {
     tier: string;
   } | null>(null);
 
-  const currentSlug = salon?.slug || searchParams.get("salon") || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const fetchStaffData = async () => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const salonRes = await api.salons.get(currentSlug);

@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useMemo, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api } from "@/lib/api";
 import type { Service, Salon } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
@@ -36,7 +37,7 @@ import {
 
 function OwnerServicesContent() {
   const searchParams = useSearchParams();
-  const { salon } = useAuth();
+  const { user, salon, branches } = useAuth();
 
   const [services, setServices] = useState<Service[]>([]);
   const [loading, setLoading] = useState(true);
@@ -123,9 +124,18 @@ function OwnerServicesContent() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const currentSlug = salon?.slug || searchParams.get("salon") || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const fetchServices = async () => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     try {
       const salonRes = await api.salons.get(currentSlug);
       setServices(salonRes.salon?.services || []);

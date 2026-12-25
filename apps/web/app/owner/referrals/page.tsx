@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -36,11 +37,15 @@ import type { WalletTransaction, ReferralStatsResult } from "@/lib/api";
 
 function OwnerReferralsContent() {
   const searchParams = useSearchParams();
-  const currentSalonParam = searchParams.get("salon") || "";
-  const { salon, organization } = useAuth();
-  const orgId = organization?.id || salon?.organizationId || "org-aura-01";
-  const orgSlug = organization?.slug || salon?.slug || currentSalonParam || "aura-salon";
-  const salonSlug = salon?.slug || currentSalonParam || "aura-salon";
+  const { user, salon, organization, branches } = useAuth();
+  const salonSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
+  const orgId = organization?.id || salon?.organizationId || "";
+  const orgSlug = organization?.slug || salonSlug;
 
   // Live Wallet & Referral States
   const [walletBalance, setWalletBalance] = useState<number>(0);
@@ -53,6 +58,10 @@ function OwnerReferralsContent() {
   const [sharedSuccess, setSharedSuccess] = useState<boolean>(false);
 
   const loadBackendData = async () => {
+    if (!orgId && !orgSlug) {
+      setLoadingData(false);
+      return;
+    }
     setLoadingData(true);
     try {
       const [balRes, statsRes, passRes, codeRes] = await Promise.all([

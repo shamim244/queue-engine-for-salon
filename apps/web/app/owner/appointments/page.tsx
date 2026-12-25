@@ -4,6 +4,7 @@ import React, { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -31,8 +32,13 @@ import {
 
 function OwnerAppointmentsContent() {
   const searchParams = useSearchParams();
-  const { salon: authSalon } = useAuth();
-  const currentSlug = authSalon?.slug || searchParams.get("salon") || "ramesh-barber";
+  const { user, salon: authSalon, branches } = useAuth();
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -55,6 +61,10 @@ function OwnerAppointmentsContent() {
   };
 
   const fetchPolicy = async () => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       const res = await api.appointments.getPolicy(currentSlug);

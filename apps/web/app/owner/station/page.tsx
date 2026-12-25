@@ -4,6 +4,7 @@ import React, { useEffect, useState, use } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, type Salon, type Ticket, type Appointment, type Stylist } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { useSalonSocket } from "@/lib/socket";
 import {
   Armchair,
@@ -30,9 +31,14 @@ import { KeepTicketToggleButton, TicketExpiryBadges } from "@/components/queue/t
 
 export default function OwnerStationPage() {
   const searchParams = useSearchParams();
-  const { salon: authSalon } = useAuth();
+  const { user, salon: authSalon, branches } = useAuth();
 
-  const currentSlug = searchParams.get("salon") || authSalon?.slug || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const [salon, setSalon] = useState<Salon | null>(null);
   const [activeTickets, setActiveTickets] = useState<Ticket[]>([]);
@@ -50,6 +56,10 @@ export default function OwnerStationPage() {
   const todayStr = new Date().toISOString().slice(0, 10);
 
   const fetchData = async () => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     try {
       const salonRes = await api.salons.get(currentSlug);
       if (salonRes.salon) {
@@ -76,7 +86,7 @@ export default function OwnerStationPage() {
   }, [currentSlug]);
 
   // Real-time synchronization
-  useSalonSocket(salon?.id || "salon-rural-01", () => {
+  useSalonSocket(salon?.id, () => {
     fetchData();
   });
 

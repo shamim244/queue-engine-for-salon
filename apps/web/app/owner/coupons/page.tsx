@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -40,8 +41,13 @@ import type { Coupon, CouponDiscountType } from "@/lib/api";
 
 function OwnerCouponsContent() {
   const searchParams = useSearchParams();
-  const { salon: authSalon } = useAuth();
-  const currentSlug = searchParams.get("salon") || authSalon?.slug || "getsalon";
+  const { user, salon: authSalon, branches } = useAuth();
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const [salon, setSalon] = useState<any>(authSalon || null);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
@@ -71,6 +77,10 @@ function OwnerCouponsContent() {
 
   // 1. Resolve Salon Context
   useEffect(() => {
+    if (!currentSlug) {
+      setLoading(false);
+      return;
+    }
     let isMounted = true;
     api.salons
       .get(currentSlug)
@@ -88,18 +98,21 @@ function OwnerCouponsContent() {
   }, [currentSlug]);
 
   const loadCoupons = async (salonId?: string) => {
+    const targetId = salonId || salon?.id;
+    if (!targetId) {
+      setCoupons([]);
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       const res = await api.coupons.getAll({
         targetType: "SALON_SERVICE",
-        salonId: salonId || salon?.id,
+        salonId: targetId,
       });
       if (res.coupons) {
         // Enforce client-side filtering as well to ensure zero cross-salon pollution
-        const targetId = salonId || salon?.id;
-        const filtered = targetId
-          ? res.coupons.filter((c) => !c.salonId || c.salonId === targetId)
-          : res.coupons;
+        const filtered = res.coupons.filter((c) => !c.salonId || c.salonId === targetId);
         setCoupons(filtered);
       }
     } catch (err) {

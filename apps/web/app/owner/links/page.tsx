@@ -4,6 +4,7 @@ import React, { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import QRCode from "qrcode";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api } from "@/lib/api";
 import type { Salon } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
@@ -27,10 +28,15 @@ import {
 
 function OwnerLinksAndPosterContent() {
   const searchParams = useSearchParams();
-  const { salon } = useAuth();
+  const { user, salon, branches } = useAuth();
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
 
-  const currentSlug = salon?.slug || searchParams.get("salon") || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
   const [origin, setOrigin] = useState("http://localhost:3000");
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>("");

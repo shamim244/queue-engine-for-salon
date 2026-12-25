@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -54,10 +55,14 @@ interface LoyaltyStats {
 
 function OwnerLoyaltyContent() {
   const searchParams = useSearchParams();
-  const currentSalonParam = searchParams.get("salon") || "";
-  const { salon } = useAuth();
-  const salonIdentifier = salon?.id || salon?.slug || currentSalonParam || "getsalon";
-  const salonSlug = salon?.slug || currentSalonParam || "getsalon";
+  const { user, salon, branches } = useAuth();
+  const salonSlug = resolveAuthorizedOwnerSlug(
+    user,
+    salon,
+    searchParams.get("salon"),
+    branches
+  );
+  const salonIdentifier = salon?.id || salonSlug;
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -89,7 +94,10 @@ function OwnerLoyaltyContent() {
   });
 
   const loadLoyaltyData = async () => {
-    if (!salonIdentifier) return;
+    if (!salonIdentifier) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [settingsRes, clientRes] = await Promise.all([

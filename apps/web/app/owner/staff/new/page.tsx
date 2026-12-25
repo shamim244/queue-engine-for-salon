@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { api, type Salon } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -31,9 +32,14 @@ import {
 function CreateStaffContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { salon: authSalon } = useAuth();
+  const { user, salon: authSalon, branches } = useAuth();
 
-  const currentSlug = searchParams.get("salon") || authSalon?.slug || "ramesh-barber";
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
   const prefillStaffId = searchParams.get("staffId") || undefined;
   const prefillName = searchParams.get("name") || "";
   const prefillPhone = searchParams.get("phone") || "";
@@ -87,6 +93,10 @@ function CreateStaffContent() {
 
   useEffect(() => {
     async function loadSalonAndQuota() {
+      if (!currentSlug) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       try {
         const salonRes = await api.salons.get(currentSlug);

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, type PayoutRecord, type Salon } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
 import { PayoutSummaryCard } from "@/components/payout/payout-summary-card";
 import {
   Banknote,
@@ -22,8 +23,13 @@ import { Button } from "@/components/ui/button";
 
 export default function OwnerPayoutsPage() {
   const searchParams = useSearchParams();
-  const { salon: authSalon } = useAuth();
-  const currentSlug = searchParams.get("salon") || authSalon?.slug || "ramesh-barber";
+  const { user, salon: authSalon, branches } = useAuth();
+  const currentSlug = resolveAuthorizedOwnerSlug(
+    user,
+    authSalon,
+    searchParams.get("salon"),
+    branches
+  );
 
   const [payouts, setPayouts] = useState<PayoutRecord[]>([]);
   const [summary, setSummary] = useState({
@@ -38,6 +44,11 @@ export default function OwnerPayoutsPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   const fetchPayouts = async () => {
+    if (!currentSlug) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     try {
       const res = await api.appointments.getPayouts(currentSlug);
       if (res.success) {
