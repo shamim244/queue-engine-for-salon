@@ -365,12 +365,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
 
   // 3. Get Active Queue for a Salon (PII-masked for public displays/guests; full phone for authorized salon staff/owner)
   .get('/active/:salonId', async ({ params, headers, cookie }) => {
-    const salon =
-      (await repository.getSalonById(params.salonId).catch(() => null)) ||
-      (await repository.getSalonBySlug(params.salonId).catch(() => null));
+    const [salon, auth] = await Promise.all([
+      repository.getSalonBySlug(params.salonId).catch(() => null),
+      resolveOptionalAuth(headers, cookie),
+    ]);
     const targetSalonId = salon?.id || params.salonId;
     const rawTickets = await repository.getActiveTickets(targetSalonId);
-    const auth = await resolveOptionalAuth(headers, cookie);
     const canViewPii = isAuthorizedSalonStaff(auth, targetSalonId, salon);
 
     const tickets = rawTickets.map((t) => {

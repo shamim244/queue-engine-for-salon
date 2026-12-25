@@ -53,8 +53,10 @@ export const salonRepo = {
           if (rows.length === 0) return null;
           const salonRow = rows[0];
 
-          const [stylistRows]: any = await db.query('SELECT * FROM stylists WHERE salon_id = ? AND is_active = TRUE', [salonRow.id]);
-          const [serviceRows]: any = await db.query('SELECT * FROM services WHERE salon_id = ?', [salonRow.id]);
+          const [[stylistRows], [serviceRows]]: any = await Promise.all([
+            db.query('SELECT * FROM stylists WHERE salon_id = ? AND is_active = TRUE', [salonRow.id]),
+            db.query('SELECT * FROM services WHERE salon_id = ?', [salonRow.id]),
+          ]);
 
           salon = {
             id: salonRow.id,

@@ -236,7 +236,13 @@ export const appointmentRoutes = new Elysia()
 
   // 1b. Get Salon Appointments List (for Owner/Dashboard; masks customerPhone for unauthorized callers)
   .get('/api/v1/salons/:slug/appointments', async ({ params, query, headers, cookie, set }) => {
-    const salon = await repository.getSalonBySlug(params.slug);
+    const [salon, auth] = await Promise.all([
+      repository.getSalonBySlug(params.slug),
+      resolveOptionalAuth(
+        headers as Record<string, string | undefined>,
+        cookie as Record<string, { value?: unknown }>
+      ),
+    ]);
     if (!salon) {
       set.status = 404;
       return { success: false, error: 'Salon not found' };
@@ -253,10 +259,6 @@ export const appointmentRoutes = new Elysia()
       stylistId,
     });
 
-    const auth = await resolveOptionalAuth(
-      headers as Record<string, string | undefined>,
-      cookie as Record<string, { value?: unknown }>
-    );
     const canViewPii = isAuthorizedSalonStaff(auth, salon.id, salon);
     const sanitizedAppointments = canViewPii
       ? appointments

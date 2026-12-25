@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, use } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, type Salon, type Ticket, type Appointment, type Stylist } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -54,40 +54,98 @@ export default function OwnerStationPage() {
   };
 
   const todayStr = new Date().toISOString().slice(0, 10);
+  const inFlightRef = useRef(false);
+  const cacheKey = user?.id && currentSlug ? `eq_owner_station:${user.id}:${currentSlug}` : "";
 
-  const fetchData = async () => {
+  // Hydrate instantly from authSalon + user-scoped localStorage cache (zero cross-tenant bleed)
+  useEffect(() => {
+    if (!currentSlug) return;
+    if (authSalon && (authSalon.slug === currentSlug || authSalon.id === currentSlug)) {
+      setSalon(authSalon);
+      setActiveStylist((prev) =>
+        prev && authSalon.stylists?.some((s) => s.id === prev.id)
+          ? prev
+          : authSalon.stylists?.[0] || null
+      );
+    }
+    if (!cacheKey || typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(cacheKey);
+      if (!raw) {
+        setActiveTickets([]);
+        setAppointments([]);
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (parsed?.date === todayStr) {
+        setActiveTickets(Array.isArray(parsed.tickets) ? parsed.tickets : []);
+        setAppointments(Array.isArray(parsed.appointments) ? parsed.appointments : []);
+        setLoading(false);
+      } else {
+        setActiveTickets([]);
+        setAppointments([]);
+      }
+    } catch {
+      setActiveTickets([]);
+      setAppointments([]);
+    }
+  }, [authSalon, cacheKey, currentSlug, todayStr]);
+
+  const fetchData = useCallback(async (force = false) => {
     if (!currentSlug) {
       setLoading(false);
       return;
     }
+    if (inFlightRef.current && !force) return;
+    inFlightRef.current = true;
     try {
-      const salonRes = await api.salons.get(currentSlug);
+      const [salonRes, queueRes, apptRes] = await Promise.all([
+        api.salons.get(currentSlug),
+        api.queue.getActive(currentSlug),
+        api.appointments.list(currentSlug, { date: todayStr }),
+      ]);
       if (salonRes.salon) {
         setSalon(salonRes.salon);
-        if (!activeStylist && salonRes.salon.stylists?.length > 0) {
-          setActiveStylist(salonRes.salon.stylists[0]);
+        if (salonRes.salon.stylists?.length > 0) {
+          setActiveStylist((prev) =>
+            prev && salonRes.salon.stylists.some((s) => s.id === prev.id)
+              ? prev
+              : salonRes.salon.stylists[0]
+          );
         }
+      }
+      const nextTickets = queueRes.tickets || [];
+      const nextAppointments = apptRes.appointments || [];
+      setActiveTickets(nextTickets);
+      setAppointments(nextAppointments);
 
-        const queueRes = await api.queue.getActive(salonRes.salon.id);
-        setActiveTickets(queueRes.tickets || []);
-
-        const apptRes = await api.appointments.list(currentSlug, { date: todayStr });
-        setAppointments(apptRes.appointments || []);
+      if (cacheKey && typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(
+            cacheKey,
+            JSON.stringify({
+              date: todayStr,
+              tickets: nextTickets,
+              appointments: nextAppointments,
+            })
+          );
+        } catch {}
       }
     } catch (err) {
       console.error("[OwnerStation] Failed to load data:", err);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  };
+  }, [cacheKey, currentSlug, todayStr]);
 
   useEffect(() => {
     fetchData();
-  }, [currentSlug]);
+  }, [fetchData]);
 
   // Real-time synchronization
   useSalonSocket(salon?.id, () => {
-    fetchData();
+    fetchData(true);
   });
 
   const currentlyServing = activeTickets.find(

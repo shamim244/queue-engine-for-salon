@@ -42,6 +42,10 @@ const pendingRecalculations = new Map<
   }
 >();
 
+// L1 in-process expiry sweep throttle (avoids Redis roundtrips on every high-frequency GET)
+const LOCAL_EXPIRY_THROTTLE_MS = 15_000;
+const localExpirySweepTimestamps = new Map<string, number>();
+
 export const queueEngine = {
   // 0. Lazy Same-Day Expiry Sweep (45s Redis-throttled per salon unless forced; zero server loops)
   async expireOverdueTickets(
@@ -54,6 +58,13 @@ export const queueEngine = {
   }> {
     const sweepKey = salonId ? `queue:expiry_sweep:${salonId}` : 'queue:expiry_sweep:all';
     if (!options?.force) {
+      if (process.env.NODE_ENV !== 'test') {
+        const lastLocal = localExpirySweepTimestamps.get(sweepKey) || 0;
+        if (Date.now() - lastLocal < LOCAL_EXPIRY_THROTTLE_MS) {
+          return { expiredCount: 0, expiredTickets: [], affectedSalonIds: [] };
+        }
+        localExpirySweepTimestamps.set(sweepKey, Date.now());
+      }
       const acquired = await cacheService.setNx(sweepKey, '1', 45).catch(() => true);
       if (!acquired) {
         return { expiredCount: 0, expiredTickets: [], affectedSalonIds: [] };
