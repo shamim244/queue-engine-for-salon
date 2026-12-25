@@ -1,7 +1,6 @@
-"use client";
-
 import React from "react";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { 
   ShieldCheck, 
   Crown, 
@@ -22,6 +21,10 @@ import {
 } from "lucide-react";
 
 export default function DevLauncherPage() {
+  if (process.env.NODE_ENV === "production") {
+    notFound();
+  }
+
   const panels = [
     {
       title: "1. Super Admin Platform",
@@ -33,7 +36,7 @@ export default function DevLauncherPage() {
       loginHref: "/hq/login",
       icon: ShieldCheck,
       color: "from-purple-500 to-indigo-600",
-      demo: "admin / Admin@123",
+      demo: "Use HQ Admin credentials",
     },
     {
       title: "2. Salon Owner Command Hub",
@@ -45,7 +48,7 @@ export default function DevLauncherPage() {
       loginHref: "/salon/login",
       icon: Crown,
       color: "from-amber-500 to-orange-600",
-      demo: "aura_owner / Aura@123",
+      demo: "Use Salon Owner credentials",
     },
     {
       title: "3. Staff Preferences Portal",
@@ -57,7 +60,7 @@ export default function DevLauncherPage() {
       loginHref: "/salon/login?tab=staff",
       icon: Sliders,
       color: "from-blue-500 to-cyan-600",
-      demo: "ramesh / Ramesh@123",
+      demo: "Use Staff credentials",
     },
     {
       title: "4. Staff Chair Working Station",
@@ -69,7 +72,7 @@ export default function DevLauncherPage() {
       loginHref: "/salon/login?tab=staff",
       icon: Armchair,
       color: "from-emerald-500 to-teal-600",
-      demo: "Ramesh PIN: 1234",
+      demo: "Staff 4-digit PIN via API",
     },
     {
       title: "5A-1. Customer Door QR & Pocket Queue",

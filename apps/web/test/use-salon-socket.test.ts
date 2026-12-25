@@ -9,14 +9,27 @@ describe("useSalonSocket Protocol, Fast Watchdog & Leak Prevention Suite", () =>
     expect(useSalonSocket).toBe(socketExports.useSalonSocket);
   });
 
-  it("verifies exact watchdog timing calibrations and constants", async () => {
+  it("verifies exact watchdog timing calibrations, token hygiene, and coalescing constants", async () => {
     const fileContent = await Bun.file("apps/web/lib/use-salon-socket.ts").text();
 
-    // Fast watchdog interval: 200ms
-    expect(fileContent).toContain("200);");
+    // Rural 3G/4G watchdog interval: 500ms, paused when tab hidden
+    expect(fileContent).toContain("500);");
+    expect(fileContent).toContain("document.hidden");
 
-    // Fast handshake threshold: 800ms
-    expect(fileContent).toContain(">= 800");
+    // Rural 3G/4G handshake threshold: 4500ms
+    expect(fileContent).toContain(">= 4500");
+
+    // Security: no auth token in WS URL query string
+    expect(fileContent).not.toContain("?token=");
+    expect(fileContent).not.toContain("&token=");
+
+    // Honest fallback status instead of claiming connected
+    expect(fileContent).toContain('setStatus("reconnecting")');
+    expect(fileContent).not.toContain('setStatus("connected");\n    connectingStartedAtRef.current');
+
+    // Event coalescing (250ms) and visibility/focus cooldown (3000ms)
+    expect(fileContent).toContain("250);");
+    expect(fileContent).toContain("3000");
 
     // Resilient silent HTTP polling sync interval: 3500ms (3.5s)
     expect(fileContent).toContain("3500);");
@@ -33,7 +46,7 @@ describe("useSalonSocket Protocol, Fast Watchdog & Leak Prevention Suite", () =>
   });
 
   describe("Watchdog Handshake Timeout & Fallback Activation Behavior", () => {
-    it("terminates hanging WebSocket when handshake exceeds 800ms and engages silent HTTP sync", () => {
+    it("terminates hanging WebSocket when handshake exceeds 4500ms and engages silent HTTP sync", () => {
       let wsCloseCalled = false;
       let nulledListeners = false;
 
@@ -64,9 +77,9 @@ describe("useSalonSocket Protocol, Fast Watchdog & Leak Prevention Suite", () =>
       expect(socket.readyState).toBe(HangingWebSocket.CONNECTING);
 
       // Verify watchdog condition
-      const connectStartedAt = Date.now() - 850; // 850ms ago
+      const connectStartedAt = Date.now() - 4600; // 4600ms ago
       const now = Date.now();
-      const isHandshakeTimedOut = now - connectStartedAt >= 800;
+      const isHandshakeTimedOut = now - connectStartedAt >= 4500;
       expect(isHandshakeTimedOut).toBe(true);
 
       // Emulate activateFallback() listener nulling and socket closure

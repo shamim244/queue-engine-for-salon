@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useEffect, useState, use, useMemo } from "react";
+import React, { useEffect, useState, use, useMemo, useRef, useCallback } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { api, getAuthToken, isSalonNotFoundError } from "@/lib/api";
+import { api, getAuthToken, isSalonNotFoundError, pickPublicSalonCache } from "@/lib/api";
 import type { Salon, Ticket } from "@/lib/api";
 import { useSalonSocket } from "@/lib/use-salon-socket";
 import { useAuth } from "@/lib/auth-context";
@@ -49,6 +49,8 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
   const [expiredTicket, setExpiredTicket] = useState<Ticket | null>(null);
   const myTicketRef = React.useRef<Ticket | null>(null);
   myTicketRef.current = myTicket;
+  const salonRef = useRef<Salon | null>(null);
+  salonRef.current = salon;
 
   // Form State
   const [customerName, setCustomerName] = useState("");
@@ -291,6 +293,52 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     }
   };
 
+  const refreshQueueOnly = useCallback(async (currentSalon: Salon) => {
+    const queueRes = await api.queue.getActive(currentSalon.id).catch(() => ({ tickets: [] }));
+    const tickets = queueRes?.tickets || [];
+    setActiveTickets(tickets);
+
+    let storedTicketId: string | null = null;
+    let storedPhone: string | null = null;
+    if (typeof window !== "undefined") {
+      try {
+        storedTicketId = localStorage.getItem(`ticket_${slug}`);
+        storedPhone = localStorage.getItem("customer_phone");
+      } catch {}
+    }
+
+    const resolved = await resolveConsumerSalonTicket({
+      salonId: currentSalon.id,
+      slug,
+      activeTickets: tickets,
+      urlTicketId: urlTicketId || null,
+      storedTicketId,
+      hasAuth: Boolean(user || getAuthToken()),
+      userPhone: user?.phone,
+      storedPhone,
+      apiQueue: api.queue,
+      storage: typeof window !== "undefined" ? localStorage : null,
+    });
+
+    if (resolved.ticket) {
+      const wasSummoned =
+        resolved.ticket.status === "CALLED" || resolved.ticket.status === "SUMMONED";
+      const prevSummoned =
+        myTicketRef.current?.status === "CALLED" ||
+        myTicketRef.current?.status === "SUMMONED";
+      if (wasSummoned && !prevSummoned) {
+        triggerSummonAlert();
+      }
+      setMyTicket(resolved.ticket);
+      setExpiredTicket(null);
+    } else {
+      setMyTicket(null);
+      if (resolved.expiredTicket) {
+        setExpiredTicket(resolved.expiredTicket);
+      }
+    }
+  }, [slug, urlTicketId, user]);
+
   const fetchSalonAndQueue = async () => {
     try {
       let currentSalon: Salon | null = null;
@@ -302,7 +350,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
           setIsNotFound(false);
           if (typeof window !== "undefined") {
             try {
-              localStorage.setItem(`salon_cache_${slug}`, JSON.stringify(salonRes.salon));
+              localStorage.setItem(`salon_cache_${slug}`, JSON.stringify(pickPublicSalonCache(salonRes.salon)));
             } catch {}
           }
           if (!selectedServiceId && salonRes.salon.services?.length > 0) {
@@ -328,49 +376,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
       }
 
       if (currentSalon?.id) {
-        const queueRes = await api.queue.getActive(currentSalon.id).catch(() => ({ tickets: [] }));
-        const tickets = queueRes?.tickets || [];
-        setActiveTickets(tickets);
-
-        let storedTicketId: string | null = null;
-        let storedPhone: string | null = null;
-        if (typeof window !== "undefined") {
-          try {
-            storedTicketId = localStorage.getItem(`ticket_${slug}`);
-            storedPhone = localStorage.getItem("customer_phone");
-          } catch {}
-        }
-
-        const resolved = await resolveConsumerSalonTicket({
-          salonId: currentSalon.id,
-          slug,
-          activeTickets: tickets,
-          urlTicketId: urlTicketId || null,
-          storedTicketId,
-          hasAuth: Boolean(user || getAuthToken()),
-          userPhone: user?.phone,
-          storedPhone,
-          apiQueue: api.queue,
-          storage: typeof window !== "undefined" ? localStorage : null,
-        });
-
-        if (resolved.ticket) {
-          const wasSummoned =
-            resolved.ticket.status === "CALLED" || resolved.ticket.status === "SUMMONED";
-          const prevSummoned =
-            myTicketRef.current?.status === "CALLED" ||
-            myTicketRef.current?.status === "SUMMONED";
-          if (wasSummoned && !prevSummoned) {
-            triggerSummonAlert();
-          }
-          setMyTicket(resolved.ticket);
-          setExpiredTicket(null);
-        } else {
-          setMyTicket(null);
-          if (resolved.expiredTicket) {
-            setExpiredTicket(resolved.expiredTicket);
-          }
-        }
+        await refreshQueueOnly(currentSalon);
       }
     } catch (err) {
       console.error("Queue load error:", err);
@@ -405,12 +411,12 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
 
   // Re-run ticket restoration if auth session hydrates or URL ?ticketId= changes
   useEffect(() => {
-    if (salon?.id && !myTicket) {
-      fetchSalonAndQueue();
+    if (salonRef.current?.id && !myTicket) {
+      refreshQueueOnly(salonRef.current);
     }
-  }, [user?.id, user?.phone, urlTicketId]);
+  }, [user?.id, user?.phone, urlTicketId, refreshQueueOnly]);
 
-  // Real-time WebSocket hook
+  // Real-time WebSocket hook: only refresh active queue state, never refetch static catalog
   const { isConnected, status, reconnectAttempts } = useSalonSocket(salon?.id, (event) => {
     if (
       event.type === "TICKET_EXPIRED" &&
@@ -427,7 +433,9 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
       setExpiredTicket(event.ticket);
       showToast(`Ticket #${event.ticket.ticketNumber} has expired.`, "info");
     }
-    fetchSalonAndQueue();
+    if (salonRef.current?.id) {
+      refreshQueueOnly(salonRef.current);
+    }
   });
 
   const handleApplyCoupon = async (codeToUse?: string) => {

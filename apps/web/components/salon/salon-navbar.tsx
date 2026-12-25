@@ -36,19 +36,20 @@ export function SalonNavbar({ slug, salon, user, activeRoute = "home", activeTic
   const effectiveTicketNumber = activeTicket?.ticketNumber;
   const queueHref = buildTicketQueueUrl(slug, effectiveTicketId);
 
+  const safeSlug = encodeURIComponent(slug);
   const navMenuItems = [
-    { label: "Home", href: `/s/${slug}`, active: activeRoute === "home" },
-    { label: "Services", href: `/s/${slug}/services`, active: activeRoute === "services" },
+    { label: "Home", href: `/s/${safeSlug}`, active: activeRoute === "home" },
+    { label: "Services", href: `/s/${safeSlug}/services`, active: activeRoute === "services" },
     {
       label: effectiveTicketId ? (effectiveTicketNumber ? `My Ticket #${effectiveTicketNumber}` : "My Live Ticket") : "Live Queue",
       href: queueHref,
       active: activeRoute === "queue",
       isLiveTicket: Boolean(effectiveTicketId),
     },
-    { label: "Book Slot", href: `/s/${slug}/book`, active: activeRoute === "book" },
+    { label: "Book Slot", href: `/s/${safeSlug}/book`, active: activeRoute === "book" },
     { label: "My Passes", href: `/me`, active: false },
-    { label: "Stylists", href: `/s/${slug}#team`, active: false },
-    { label: "About", href: `/s/${slug}#about`, active: false },
+    { label: "Stylists", href: `/s/${safeSlug}#team`, active: false },
+    { label: "About", href: `/s/${safeSlug}#about`, active: false },
   ];
 
   return (

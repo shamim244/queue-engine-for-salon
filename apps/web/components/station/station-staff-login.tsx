@@ -127,7 +127,6 @@ export function StationStaffLogin({
                     type="button"
                     onClick={() => {
                       setIdentifier(st.phone || st.name.toLowerCase().replace(/\s+/g, ""));
-                      setPassword("barber123");
                     }}
                     className="p-2.5 rounded-xl border border-slate-800 bg-slate-950/70 hover:bg-slate-800/60 text-left transition-all group"
                   >

@@ -690,12 +690,123 @@ export interface OnboardSalonPayload {
   partnerCode?: string;
 }
 
-export function getAuthToken(): string | null {
+const SESSION_STORAGE_KEYS = [
+  "engine_token",
+  "engine_session",
+  "engine_partner_token",
+  "engine_partner_data",
+  "customer_phone",
+  "customer_name",
+];
+
+const SESSION_STORAGE_PREFIXES = [
+  "ticket_",
+  "station_offline_cache_",
+  "station_daily_summary_",
+  "station_cash_tips_",
+  "station_shift_closed_",
+  "eq_owner_station:",
+  "eq_cache:",
+  "salon_cache_",
+];
+
+const REQUEST_TIMEOUT_MS = 15000;
+const inFlightGetRequests = new Map<string, Promise<any>>();
+
+function getCookieSecureFlag(): string {
+  return typeof window !== "undefined" && window.location?.protocol === "https:"
+    ? "; Secure"
+    : "";
+}
+
+export function isPartnerEndpoint(endpoint: string): boolean {
+  let path = endpoint;
+  try {
+    if (endpoint.startsWith("http://") || endpoint.startsWith("https://")) {
+      path = new URL(endpoint).pathname;
+    } else {
+      path = endpoint.split("?")[0].split("#")[0];
+    }
+  } catch {
+    path = endpoint.split("?")[0].split("#")[0];
+  }
+  return /(?:^|\/)partners(?:\/|$)/.test(path);
+}
+
+export function pickPublicSalonCache(salon: Salon): Salon {
+  return {
+    id: salon.id,
+    name: salon.name,
+    slug: salon.slug,
+    phone: salon.phone,
+    address: salon.address,
+    operatingMode: salon.operatingMode,
+    currency: salon.currency,
+    countryCode: salon.countryCode,
+    timezone: salon.timezone,
+    effectiveExpiryPolicy: salon.effectiveExpiryPolicy,
+    tagline: salon.tagline,
+    about: salon.about,
+    email: salon.email,
+    whatsappPhone: salon.whatsappPhone,
+    googleMapsUrl: salon.googleMapsUrl,
+    instagramHandle: salon.instagramHandle,
+    operatingHours: salon.operatingHours,
+    amenities: salon.amenities,
+    announcement: salon.announcement,
+    announcementActive: salon.announcementActive,
+    status: salon.status,
+    enableLoungeWifi: salon.enableLoungeWifi,
+    enableScreenWakeLock: salon.enableScreenWakeLock,
+    loyaltyEnabled: salon.loyaltyEnabled,
+    loyaltyStampGoal: salon.loyaltyStampGoal,
+    loyaltyRewardDescription: salon.loyaltyRewardDescription,
+    stylists: (salon.stylists || []).map((st) => ({
+      id: st.id,
+      salonId: st.salonId,
+      name: st.name,
+      isAvailable: st.isAvailable,
+      isActive: st.isActive,
+      isOwner: st.isOwner,
+      currentTicketId: st.currentTicketId,
+      avgDurationMinutes: st.avgDurationMinutes,
+      historicalAvgDurationMinutes: st.historicalAvgDurationMinutes,
+    })),
+    services: salon.services || [],
+  };
+}
+
+export function clearClientSessionStorage() {
+  if (typeof window === "undefined") return;
+  try {
+    for (const key of SESSION_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && SESSION_STORAGE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {}
+  const secure = getCookieSecureFlag();
+  document.cookie = `engine_token=; path=/; max-age=0; SameSite=Lax${secure}`;
+  document.cookie = `engine_session=; path=/; max-age=0; SameSite=Lax${secure}`;
+  document.cookie = `auth_token=; path=/; max-age=0; SameSite=Lax${secure}`;
+}
+
+export function getAuthToken(options?: { includePartner?: boolean }): string | null {
   if (typeof window === "undefined") return null;
   const local = localStorage.getItem("engine_token") || localStorage.getItem("engine_session");
   if (local) return local;
-  const partnerToken = localStorage.getItem("engine_partner_token");
-  if (partnerToken) return partnerToken;
+  if (options?.includePartner) {
+    const partnerToken = localStorage.getItem("engine_partner_token");
+    if (partnerToken) return partnerToken;
+  }
   const match = document.cookie.match(/(?:^|;\s*)(?:engine_session|engine_token|auth_token)=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : null;
 }
@@ -703,15 +814,16 @@ export function getAuthToken(): string | null {
 export function setAuthToken(token: string | null) {
   if (typeof window === "undefined") return;
   if (token) {
+    const secure = getCookieSecureFlag();
     localStorage.setItem("engine_token", token);
-    document.cookie = `engine_token=${encodeURIComponent(token)}; path=/; max-age=2592000; SameSite=Lax`;
+    document.cookie = `engine_token=${encodeURIComponent(token)}; path=/; max-age=2592000; SameSite=Lax${secure}`;
   } else {
-    localStorage.removeItem("engine_token");
-    localStorage.removeItem("engine_session");
-    document.cookie = "engine_token=; path=/; max-age=0; SameSite=Lax";
-    document.cookie = "engine_session=; path=/; max-age=0; SameSite=Lax";
-    document.cookie = "auth_token=; path=/; max-age=0; SameSite=Lax";
+    clearClientSessionStorage();
   }
+}
+
+function getRetryDelayMs(baseMs: number, attempt: number): number {
+  return baseMs * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
 }
 
 export async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -722,7 +834,11 @@ export async function request<T>(endpoint: string, options: RequestInit = {}): P
       ? endpoint
       : `${base}${path}`;
 
-  const token = getAuthToken();
+  const method = (options.method || "GET").toUpperCase();
+  const isIdempotent = method === "GET" || method === "HEAD" || method === "OPTIONS";
+  const isPartner = isPartnerEndpoint(url);
+
+  const token = getAuthToken({ includePartner: isPartner });
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
 
   const headers: Record<string, string> = {
@@ -735,7 +851,7 @@ export async function request<T>(endpoint: string, options: RequestInit = {}): P
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  if (typeof window !== "undefined" && !headers["x-partner-id"]) {
+  if (isPartner && typeof window !== "undefined" && !headers["x-partner-id"]) {
     try {
       const rawPartner = localStorage.getItem("engine_partner_data");
       if (rawPartner) {
@@ -745,75 +861,131 @@ export async function request<T>(endpoint: string, options: RequestInit = {}): P
     } catch {}
   }
 
-  const MAX_RETRIES = 2;
-  let attempt = 0;
-  let response: Response;
+  const canDedup = method === "GET" && !options.signal;
+  const dedupKey = canDedup
+    ? `${url}|${headers["Authorization"] || ""}|${headers["x-partner-id"] || ""}`
+    : "";
 
-  while (true) {
-    try {
-      response = await fetch(url, {
-        ...options,
-        headers,
-        credentials: "include",
-      });
-    } catch (fetchErr: any) {
-      if (attempt < MAX_RETRIES && (fetchErr?.name === "TypeError" || fetchErr?.message?.includes("fetch"))) {
+  if (canDedup) {
+    const existing = inFlightGetRequests.get(dedupKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  }
+
+  const execute = async (): Promise<T> => {
+    const MAX_RETRIES = isIdempotent ? 2 : 0;
+    let attempt = 0;
+    let response: Response;
+
+    while (true) {
+      const controller = new AbortController();
+      let timedOut = false;
+      const onCallerAbort = () => controller.abort();
+      if (options.signal) {
+        if (options.signal.aborted) {
+          controller.abort();
+        } else {
+          options.signal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+      }
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
+
+      try {
+        response = await fetch(url, {
+          ...options,
+          method,
+          headers,
+          credentials: "include",
+          signal: controller.signal,
+        });
+      } catch (fetchErr: any) {
+        const callerAborted = Boolean(options.signal?.aborted);
+        const isTransient =
+          timedOut ||
+          fetchErr?.name === "TypeError" ||
+          Boolean(fetchErr?.message?.includes("fetch"));
+        if (isIdempotent && !callerAborted && attempt < MAX_RETRIES && isTransient) {
+          attempt++;
+          await new Promise((resolve) => setTimeout(resolve, getRetryDelayMs(350, attempt)));
+          continue;
+        }
+        if (timedOut) {
+          const timeoutErr = new Error(`Request to ${url} timed out after ${REQUEST_TIMEOUT_MS}ms.`);
+          (timeoutErr as any).name = "AbortError";
+          throw timeoutErr;
+        }
+        if (fetchErr?.name === "TypeError" && fetchErr?.message?.includes("fetch")) {
+          const enhanced = new TypeError(
+            `Failed to reach API at ${url}. Ensure the backend server (port 3001) is running and accessible.`
+          );
+          (enhanced as any).cause = fetchErr;
+          throw enhanced;
+        }
+        throw fetchErr;
+      } finally {
+        clearTimeout(timeoutId);
+        if (options.signal) {
+          options.signal.removeEventListener("abort", onCallerAbort);
+        }
+      }
+
+      // Auto-retry transient gateway drops during zero-downtime worker reloads (idempotent only)
+      if (
+        isIdempotent &&
+        (response.status === 502 || response.status === 503 || response.status === 504) &&
+        attempt < MAX_RETRIES
+      ) {
         attempt++;
-        await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
+        await new Promise((resolve) => setTimeout(resolve, getRetryDelayMs(400, attempt)));
         continue;
       }
-      if (fetchErr?.name === "TypeError" && fetchErr?.message?.includes("fetch")) {
-        const enhanced = new TypeError(
-          `Failed to reach API at ${url}. Ensure the backend server (port 3001) is running and accessible.`
-        );
-        (enhanced as any).cause = fetchErr;
-        throw enhanced;
-      }
-      throw fetchErr;
+
+      break;
     }
 
-    // Auto-retry transient gateway drops during zero-downtime worker reloads (502 Bad Gateway / 503 / 504)
-    if (
-      (response.status === 502 || response.status === 503 || response.status === 504) &&
-      attempt < MAX_RETRIES
-    ) {
-      attempt++;
-      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
-      continue;
+    if (!response.ok) {
+      let errorMsg = `HTTP ${response.status} ${response.statusText}`;
+      let errorData: any = null;
+      try {
+        const errJson = await response.json();
+        errorData = errJson;
+        if (errJson.message) errorMsg = errJson.message;
+        else if (errJson.error) errorMsg = errJson.error;
+      } catch {}
+      const err = new Error(errorMsg);
+      (err as any).status = response.status;
+      (err as any).data = errorData;
+      throw err;
     }
 
-    break;
-  }
+    if (response.status === 204) {
+      return {} as T;
+    }
 
-  if (!response.ok) {
-    let errorMsg = `HTTP ${response.status} ${response.statusText}`;
-    let errorData: any = null;
+    const text = await response.text();
+    if (!text) {
+      return {} as T;
+    }
+
     try {
-      const errJson = await response.json();
-      errorData = errJson;
-      if (errJson.message) errorMsg = errJson.message;
-      else if (errJson.error) errorMsg = errJson.error;
-    } catch {}
-    const err = new Error(errorMsg);
-    (err as any).status = response.status;
-    (err as any).data = errorData;
-    throw err;
-  }
+      return JSON.parse(text) as T;
+    } catch {
+      return text as unknown as T;
+    }
+  };
 
-  if (response.status === 204) {
-    return {} as T;
+  const promise = execute();
+  if (canDedup) {
+    inFlightGetRequests.set(dedupKey, promise);
+    promise.finally(() => {
+      inFlightGetRequests.delete(dedupKey);
+    });
   }
-
-  const text = await response.text();
-  if (!text) {
-    return {} as T;
-  }
-
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return text as unknown as T;
-  }
+  return promise;
 }
 
 export function isSalonNotFoundError(err: any): boolean {
@@ -979,14 +1151,14 @@ export const api = {
         status?: "ACTIVE" | "SUSPENDED";
       }
     ) =>
-      request<{ success: boolean; user: AuthUser }>(`/api/auth/staff/${userId}`, {
+      request<{ success: boolean; user: AuthUser }>(`/api/auth/staff/${encodeURIComponent(userId)}`, {
         method: "PATCH",
         body: JSON.stringify(data),
       }),
 
     resetStaffPassword: (userId: string, newPassword: string) =>
       request<{ success: boolean; message: string }>(
-        `/api/auth/staff/${userId}/reset-password`,
+        `/api/auth/staff/${encodeURIComponent(userId)}/reset-password`,
         {
           method: "POST",
           body: JSON.stringify({ newPassword }),
@@ -994,16 +1166,16 @@ export const api = {
       ),
 
     deleteStaff: (userId: string) =>
-      request<{ success: boolean; message: string }>(`/api/auth/staff/${userId}`, {
+      request<{ success: boolean; message: string }>(`/api/auth/staff/${encodeURIComponent(userId)}`, {
         method: "DELETE",
       }),
 
     listStaff: (salonId: string) =>
-      request<{ staffUsers: any[] }>(`/api/auth/staff/${salonId}`),
+      request<{ staffUsers: any[] }>(`/api/auth/staff/${encodeURIComponent(salonId)}`),
 
     getStaffMember: (userId: string) =>
       request<{ success: boolean; user: AuthUser & { hasPin?: boolean } }>(
-        `/api/auth/staff/member/${userId}`
+        `/api/auth/staff/member/${encodeURIComponent(userId)}`
       ),
 
     revokeAll: (userId: string) =>
@@ -1024,7 +1196,7 @@ export const api = {
 
     getStaffServiceDurations: (stylistId: string) =>
       request<{ success: boolean; overrides: Record<string, number> }>(
-        `/api/auth/staff/service-durations/${stylistId}`
+        `/api/auth/staff/service-durations/${encodeURIComponent(stylistId)}`
       ),
 
     updateStaffServiceDurations: (data: {
@@ -1072,7 +1244,7 @@ export const api = {
     getAll: () => request<Salon[]>("/api/salons"),
 
     get: (slugOrId: string) =>
-      request<{ salon: Salon; activeQueueCount: number }>(`/api/salons/${slugOrId}`),
+      request<{ salon: Salon; activeQueueCount: number }>(`/api/salons/${encodeURIComponent(slugOrId)}`),
 
     getQuota: (slugOrId: string) =>
       request<{
@@ -1082,7 +1254,7 @@ export const api = {
         max: number;
         tier: string;
         planId?: string | null;
-      }>(`/api/salons/${slugOrId}/quota`),
+      }>(`/api/salons/${encodeURIComponent(slugOrId)}/quota`),
 
     register: (data: any) =>
       request<{ success: boolean; salon: Salon; links: Record<string, string> }>(
@@ -1101,11 +1273,11 @@ export const api = {
         organization: Organization;
         usage: { currentBranches: number; maxBranches: number; tier: string };
         branches: Salon[];
-      }>(`/api/salons/organizations/${id}`),
+      }>(`/api/salons/organizations/${encodeURIComponent(id)}`),
 
     updateTier: (orgId: string, tier: "STARTER" | "PRO" | "ENTERPRISE") =>
       request<{ success: boolean; organization: Organization }>(
-        `/api/salons/organizations/${orgId}/tier`,
+        `/api/salons/organizations/${encodeURIComponent(orgId)}/tier`,
         {
           method: "POST",
           body: JSON.stringify({ tier }),
@@ -1114,7 +1286,7 @@ export const api = {
 
     updatePlan: (orgId: string, planId: string) =>
       request<{ success: boolean; organization: Organization; message: string }>(
-        `/api/salons/organizations/${orgId}/plan`,
+        `/api/salons/organizations/${encodeURIComponent(orgId)}/plan`,
         {
           method: "POST",
           body: JSON.stringify({ planId }),
@@ -1122,7 +1294,7 @@ export const api = {
       ),
 
     updateMode: (salonId: string, mode: string) =>
-      request<{ success: boolean; mode: string }>(`/api/salons/${salonId}/mode`, {
+      request<{ success: boolean; mode: string }>(`/api/salons/${encodeURIComponent(salonId)}/mode`, {
         method: "POST",
         body: JSON.stringify({ mode }),
       }),
@@ -1158,13 +1330,13 @@ export const api = {
         currency?: string;
       }
     ) =>
-      request<{ success: boolean; salon: Salon }>(`/api/salons/${salonId}`, {
+      request<{ success: boolean; salon: Salon }>(`/api/salons/${encodeURIComponent(salonId)}`, {
         method: "PATCH",
         body: JSON.stringify(data),
       }),
 
     delete: (salonId: string) =>
-      request<{ success: boolean; message: string }>(`/api/salons/${salonId}`, {
+      request<{ success: boolean; message: string }>(`/api/salons/${encodeURIComponent(salonId)}`, {
         method: "DELETE",
       }),
 
@@ -1172,7 +1344,7 @@ export const api = {
       salonId: string,
       data: { name: string; phone?: string; avgDurationMinutes?: number }
     ) =>
-      request<{ success: boolean; stylist: Stylist }>(`/api/salons/${salonId}/stylists`, {
+      request<{ success: boolean; stylist: Stylist }>(`/api/salons/${encodeURIComponent(salonId)}/stylists`, {
         method: "POST",
         body: JSON.stringify(data),
       }),
@@ -1188,13 +1360,13 @@ export const api = {
         icon?: string;
       }
     ) =>
-      request<{ success: boolean; service: Service }>(`/api/salons/${salonId}/services`, {
+      request<{ success: boolean; service: Service }>(`/api/salons/${encodeURIComponent(salonId)}/services`, {
         method: "POST",
         body: JSON.stringify(data),
       }),
 
     deleteService: (salonId: string, serviceId: string) =>
-      request<{ success: boolean }>(`/api/salons/${salonId}/services/${serviceId}`, {
+      request<{ success: boolean }>(`/api/salons/${encodeURIComponent(salonId)}/services/${encodeURIComponent(serviceId)}`, {
         method: "DELETE",
       }),
 
@@ -1210,7 +1382,7 @@ export const api = {
         icon?: string;
       }
     ) =>
-      request<{ success: boolean }>(`/api/salons/${salonId}/services/${serviceId}`, {
+      request<{ success: boolean }>(`/api/salons/${encodeURIComponent(salonId)}/services/${encodeURIComponent(serviceId)}`, {
         method: "PATCH",
         body: JSON.stringify(data),
       }),
@@ -1221,14 +1393,14 @@ export const api = {
         todayRevenue: number;
         averageServiceDurationMinutes: number;
         stylistBreakdown: Record<string, number>;
-      }>(`/api/salons/${salonId}/metrics`),
+      }>(`/api/salons/${encodeURIComponent(salonId)}/metrics`),
 
     getStaffLeaves: (salonId: string, options?: { stylistId?: string; date?: string }) => {
       const q = new URLSearchParams();
       if (options?.stylistId) q.set("stylistId", options.stylistId);
       if (options?.date) q.set("date", options.date);
       const queryStr = q.toString() ? `?${q.toString()}` : "";
-      return request<{ success: boolean; leaves: StaffLeave[] }>(`/api/salons/${salonId}/staff-leaves${queryStr}`);
+      return request<{ success: boolean; leaves: StaffLeave[] }>(`/api/salons/${encodeURIComponent(salonId)}/staff-leaves${queryStr}`);
     },
 
     createStaffLeave: (
@@ -1242,7 +1414,7 @@ export const api = {
         appliedBy?: string;
       }
     ) =>
-      request<{ success: boolean; leave: StaffLeave }>(`/api/salons/${salonId}/staff-leaves`, {
+      request<{ success: boolean; leave: StaffLeave }>(`/api/salons/${encodeURIComponent(salonId)}/staff-leaves`, {
         method: "POST",
         body: JSON.stringify(data),
       }),
@@ -1252,19 +1424,19 @@ export const api = {
       leaveId: string,
       status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED"
     ) =>
-      request<{ success: boolean; leave: StaffLeave }>(`/api/salons/${salonId}/staff-leaves/${leaveId}`, {
+      request<{ success: boolean; leave: StaffLeave }>(`/api/salons/${encodeURIComponent(salonId)}/staff-leaves/${encodeURIComponent(leaveId)}`, {
         method: "PATCH",
         body: JSON.stringify({ status }),
       }),
 
     getStylistStrandedTickets: (salonId: string, stylistId: string) =>
       request<{ success: boolean; count: number; tickets: Ticket[] }>(
-        `/api/salons/${salonId}/stylists/${stylistId}/stranded-tickets`
+        `/api/salons/${encodeURIComponent(salonId)}/stylists/${encodeURIComponent(stylistId)}/stranded-tickets`
       ),
 
     handleStaffAbsence: (salonId: string, data: StaffAbsencePayload) =>
       request<{ success: boolean; affectedCount: number; message: string; tickets: Ticket[] }>(
-        `/api/salons/${salonId}/staff-leaves/handle-absence`,
+        `/api/salons/${encodeURIComponent(salonId)}/staff-leaves/handle-absence`,
         {
           method: "POST",
           body: JSON.stringify(data),
@@ -1272,7 +1444,7 @@ export const api = {
       ),
 
     getExpiryPolicy: (salonId: string) =>
-      request<SalonExpiryPolicyResponse>(`/api/salons/${salonId}/expiry-policy`),
+      request<SalonExpiryPolicyResponse>(`/api/salons/${encodeURIComponent(salonId)}/expiry-policy`),
 
     updateExpiryPolicy: (
       salonId: string,
@@ -1283,7 +1455,7 @@ export const api = {
         autoExpireEnabled?: boolean;
       }
     ) =>
-      request<SalonExpiryPolicyResponse>(`/api/salons/${salonId}/expiry-policy`, {
+      request<SalonExpiryPolicyResponse>(`/api/salons/${encodeURIComponent(salonId)}/expiry-policy`, {
         method: "PATCH",
         body: JSON.stringify(data),
       }),
@@ -1316,7 +1488,7 @@ export const api = {
       }),
 
     getActive: (salonId: string) =>
-      request<{ count: number; tickets: Ticket[] }>(`/api/queue/active/${salonId}`),
+      request<{ count: number; tickets: Ticket[] }>(`/api/queue/active/${encodeURIComponent(salonId)}`),
 
     getMyActive: (params?: { salonId?: string; slug?: string }) => {
       const query = new URLSearchParams();
@@ -1364,7 +1536,7 @@ export const api = {
         servicesCountMap: Record<string, number>;
         dailyTrends?: Array<{ date: string; served: number; revenue: number; cash: number; online: number }>;
         completedTickets: any[];
-      }>(`/api/queue/staff-report/${salonId}${qs ? `?${qs}` : ""}`);
+      }>(`/api/queue/staff-report/${encodeURIComponent(salonId)}${qs ? `?${qs}` : ""}`);
     },
 
     getStaffDailyReport: (salonId: string, stylistId?: string) =>
@@ -1375,9 +1547,9 @@ export const api = {
         avgActualMinutes: number;
         servicesCountMap: Record<string, number>;
         completedTickets: any[];
-      }>(`/api/queue/staff-report/${salonId}${stylistId ? `?stylistId=${stylistId}` : ""}`),
+      }>(`/api/queue/staff-report/${encodeURIComponent(salonId)}${stylistId ? `?stylistId=${encodeURIComponent(stylistId)}` : ""}`),
 
-    getTicket: (ticketId: string) => request<Ticket>(`/api/queue/ticket/${ticketId}`),
+    getTicket: (ticketId: string) => request<Ticket>(`/api/queue/ticket/${encodeURIComponent(ticketId)}`),
 
     callNext: (salonId: string, stylistId?: string) =>
       request<{ success: boolean; ticket?: Ticket; message?: string }>(
@@ -1473,7 +1645,7 @@ export const api = {
 
     getNotifications: (salonId?: string) =>
       request<any[]>(
-        `/api/queue/notifications${salonId ? `?salonId=${salonId}` : ""}`
+        `/api/queue/notifications${salonId ? `?salonId=${encodeURIComponent(salonId)}` : ""}`
       ),
 
     getCustomerTickets: (phone: string) =>
@@ -1625,14 +1797,14 @@ export const api = {
           salonId?: string;
         }
       ) =>
-        request<{ success: boolean; user: AuthUser }>(`/api/admin/users/${id}`, {
+        request<{ success: boolean; user: AuthUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
           method: "PATCH",
           body: JSON.stringify(data),
         }),
 
       resetPassword: (id: string, newPassword: string) =>
         request<{ success: boolean; message: string }>(
-          `/api/admin/users/${id}/reset-password`,
+          `/api/admin/users/${encodeURIComponent(id)}/reset-password`,
           {
             method: "POST",
             body: JSON.stringify({ newPassword }),
@@ -1640,7 +1812,7 @@ export const api = {
         ),
 
       delete: (id: string) =>
-        request<{ success: boolean; message: string }>(`/api/admin/users/${id}`, {
+        request<{ success: boolean; message: string }>(`/api/admin/users/${encodeURIComponent(id)}`, {
           method: "DELETE",
         }),
     },
@@ -1684,24 +1856,24 @@ export const api = {
       );
     },
     get: (idOrSlug: string) =>
-      request<{ success: boolean; plan: SubscriptionPlan }>(`/api/plans/${idOrSlug}`),
+      request<{ success: boolean; plan: SubscriptionPlan }>(`/api/plans/${encodeURIComponent(idOrSlug)}`),
     create: (data: CreatePlanPayload) =>
       request<{ success: boolean; plan: SubscriptionPlan }>("/api/plans", {
         method: "POST",
         body: JSON.stringify(data),
       }),
     update: (id: string, data: Partial<CreatePlanPayload>) =>
-      request<{ success: boolean; plan: SubscriptionPlan }>(`/api/plans/${id}`, {
+      request<{ success: boolean; plan: SubscriptionPlan }>(`/api/plans/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify(data),
       }),
     archive: (id: string) =>
-      request<{ success: boolean; message: string }>(`/api/plans/${id}`, {
+      request<{ success: boolean; message: string }>(`/api/plans/${encodeURIComponent(id)}`, {
         method: "DELETE",
       }),
     subscribe: (organizationId: string, planId: string) =>
       request<{ success: boolean; organization: Organization; message: string }>(
-        `/api/salons/organizations/${organizationId}/plan`,
+        `/api/salons/organizations/${encodeURIComponent(organizationId)}/plan`,
         {
           method: "POST",
           body: JSON.stringify({ planId }),
@@ -1767,11 +1939,11 @@ export const api = {
       }),
 
     getOrder: (id: string) =>
-      request<{ success: boolean; order: PaymentOrder }>(`/api/payments/${id}`),
+      request<{ success: boolean; order: PaymentOrder }>(`/api/payments/${encodeURIComponent(id)}`),
 
     getSubscription: (orgId: string) =>
       request<{ success: boolean; subscription: OrganizationSubscription | null }>(
-        `/api/payments/subscriptions/${orgId}`
+        `/api/payments/subscriptions/${encodeURIComponent(orgId)}`
       ),
 
     getOrders: (params?: { organizationId?: string; salonId?: string; status?: string; limit?: number }) => {
@@ -1843,13 +2015,13 @@ export const api = {
       }),
 
     update: (id: string, data: Partial<CreateCouponPayload>) =>
-      request<{ success: boolean; coupon: Coupon }>(`/api/coupons/${id}`, {
+      request<{ success: boolean; coupon: Coupon }>(`/api/coupons/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify(data),
       }),
 
     delete: (id: string) =>
-      request<{ success: boolean; message: string }>(`/api/coupons/${id}`, {
+      request<{ success: boolean; message: string }>(`/api/coupons/${encodeURIComponent(id)}`, {
         method: "DELETE",
       }),
   },
@@ -2115,14 +2287,14 @@ export const api = {
           cancellationCutoffHours: number;
           isCustomized?: boolean;
         };
-      }>(`/api/v1/salons/${slug}/appointments/policy`),
+      }>(`/api/v1/salons/${encodeURIComponent(slug)}/appointments/policy`),
 
     updatePolicy: (slug: string, policy: any) =>
       request<{
         success: boolean;
         message: string;
         policy: any;
-      }>(`/api/v1/salons/${slug}/appointments/policy`, {
+      }>(`/api/v1/salons/${encodeURIComponent(slug)}/appointments/policy`, {
         method: "PUT",
         body: JSON.stringify(policy),
       }),
@@ -2132,7 +2304,7 @@ export const api = {
         success: boolean;
         message: string;
         policy: any;
-      }>(`/api/v1/salons/${slug}/appointments/policy/reset`, {
+      }>(`/api/v1/salons/${encodeURIComponent(slug)}/appointments/policy/reset`, {
         method: "POST",
       }),
 
@@ -2140,7 +2312,7 @@ export const api = {
       const q = new URLSearchParams({ date });
       if (stylistId) q.set("stylistId", stylistId);
       return request<{ date: string; slots: AppointmentSlot[] }>(
-        `/api/v1/salons/${slug}/appointments/slots?${q.toString()}`
+        `/api/v1/salons/${encodeURIComponent(slug)}/appointments/slots?${q.toString()}`
       );
     },
 
@@ -2150,7 +2322,7 @@ export const api = {
       if (params?.status) q.set("status", params.status);
       if (params?.stylistId) q.set("stylistId", params.stylistId);
       return request<{ success: boolean; count: number; appointments: Appointment[] }>(
-        `/api/v1/salons/${slug}/appointments?${q.toString()}`
+        `/api/v1/salons/${encodeURIComponent(slug)}/appointments?${q.toString()}`
       );
     },
 
@@ -2167,7 +2339,7 @@ export const api = {
 
     getById: (id: string) =>
       request<{ success: boolean; appointment: Appointment; salon: Salon }>(
-        `/api/v1/appointments/${id}`
+        `/api/v1/appointments/${encodeURIComponent(id)}`
       ),
 
     initiate: (data: {
@@ -2209,7 +2381,7 @@ export const api = {
       data: { newDate: string; newSlotTime: string; newStylistId?: string | null }
     ) =>
       request<{ success: boolean; appointment: Appointment }>(
-        `/api/v1/appointments/${id}/reschedule`,
+        `/api/v1/appointments/${encodeURIComponent(id)}/reschedule`,
         {
           method: "POST",
           body: JSON.stringify(data),
@@ -2218,7 +2390,7 @@ export const api = {
 
     checkIn: (id: string) =>
       request<{ success: boolean; appointment: Appointment }>(
-        `/api/v1/appointments/${id}/check-in`,
+        `/api/v1/appointments/${encodeURIComponent(id)}/check-in`,
         {
           method: "POST",
         }
@@ -2226,7 +2398,7 @@ export const api = {
 
     cancel: (id: string) =>
       request<{ success: boolean; appointment: Appointment; refundPercentage: number }>(
-        `/api/v1/appointments/${id}/cancel`,
+        `/api/v1/appointments/${encodeURIComponent(id)}/cancel`,
         {
           method: "POST",
         }
@@ -2234,7 +2406,7 @@ export const api = {
 
     noShow: (id: string) =>
       request<{ success: boolean; appointment: Appointment }>(
-        `/api/v1/appointments/${id}/no-show`,
+        `/api/v1/appointments/${encodeURIComponent(id)}/no-show`,
         {
           method: "POST",
         }
@@ -2242,7 +2414,7 @@ export const api = {
 
     seat: (id: string, stylistId?: string) =>
       request<{ success: boolean; appointment: Appointment }>(
-        `/api/v1/appointments/${id}/seat`,
+        `/api/v1/appointments/${encodeURIComponent(id)}/seat`,
         {
           method: "POST",
           body: JSON.stringify({ stylistId }),
@@ -2251,7 +2423,7 @@ export const api = {
 
     complete: (id: string) =>
       request<{ success: boolean; appointment: Appointment }>(
-        `/api/v1/appointments/${id}/complete`,
+        `/api/v1/appointments/${encodeURIComponent(id)}/complete`,
         {
           method: "POST",
         }
@@ -2273,7 +2445,7 @@ export const api = {
           payoutCount: number;
         };
         payouts: PayoutRecord[];
-      }>(`/api/v1/salons/${slug}/payouts?${q.toString()}`);
+      }>(`/api/v1/salons/${encodeURIComponent(slug)}/payouts?${q.toString()}`);
     },
 
     getAdminPayouts: (status?: string) => {
@@ -2304,7 +2476,7 @@ export const api = {
 
     releasePayout: (id: string) =>
       request<{ success: boolean; payout: PayoutRecord }>(
-        `/api/v1/admin/payouts/${id}/release`,
+        `/api/v1/admin/payouts/${encodeURIComponent(id)}/release`,
         {
           method: "POST",
         }

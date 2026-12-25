@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
@@ -122,7 +122,7 @@ function CustomerAccountContent() {
 
   // Consumer Wallet & Available Coupons
   const [consumerWalletBalance, setConsumerWalletBalance] = useState<number>(0);
-  const [availableCoupons, setAvailableCoupons] = useState<Coupon[]>([]);
+  const [availableCoupons] = useState<Coupon[]>([]);
 
   // Active Prepaid Appointments for this Customer
   const [appointments, setAppointments] = useState<
@@ -169,14 +169,13 @@ function CustomerAccountContent() {
     if (!userPhone && !hasAuth) return;
     setLoadingData(true);
     try {
-      const [myActiveResp, ticketsResp, apptResp, loyaltyResp, profileResp, walletResp, couponsResp] = await Promise.all([
+      const [myActiveResp, ticketsResp, apptResp, loyaltyResp, profileResp, walletResp] = await Promise.all([
         hasAuth ? api.queue.getMyActive().catch(() => null) : Promise.resolve(null),
         userPhone ? api.queue.getCustomerTickets(userPhone).catch(() => ({ success: false } as any)) : Promise.resolve(null),
         userPhone ? api.appointments.getByCustomer(userPhone).catch(() => ({ success: false, appointments: [] } as any)) : Promise.resolve(null),
         userPhone ? api.loyalty.getCustomerCards(userPhone).catch(() => ({ success: false, cards: [] } as any)) : Promise.resolve(null),
         userPhone ? api.customer.getProfile(userPhone).catch(() => ({ success: false, profile: null } as any)) : Promise.resolve(null),
         userPhone ? api.wallets.getBalance("CONSUMER", userPhone).catch(() => ({ success: false, balance: 0 } as any)) : Promise.resolve(null),
-        api.coupons.getAll({ status: "ACTIVE" }).catch(() => ({ success: false, coupons: [] } as any)),
       ]);
 
       // 1. Active Tickets (merge authenticated /my-active + /customer/:phone) & History
@@ -247,7 +246,7 @@ function CustomerAccountContent() {
           const mapped: VisitHistoryItem[] = ticketsResp.history.map((t: any, idx: number) => ({
             id: t.id,
             salonName: t.salonName || "Salon Partner",
-            salonSlug: t.salonSlug || "getsalon",
+            salonSlug: t.salonSlug || "",
             date: t.completedTime
               ? new Date(t.completedTime).toLocaleDateString("en-IN", {
                   day: "2-digit",
@@ -317,11 +316,6 @@ function CustomerAccountContent() {
       if (walletResp?.success && typeof walletResp.balance === "number") {
         setConsumerWalletBalance(walletResp.balance);
       }
-
-      // 6. Available Coupons
-      if (couponsResp?.success && Array.isArray(couponsResp.coupons)) {
-        setAvailableCoupons(couponsResp.coupons);
-      }
     } catch (err) {
       console.warn("Failed to fetch customer data:", err);
     } finally {
@@ -366,10 +360,16 @@ function CustomerAccountContent() {
     realVisits[0]?.salonSlug ||
     null;
 
-  // Real-time WebSocket hook: Subscribe to current salon so customer ticket updates are caught live
+  // Real-time WebSocket hook: debounced refetch for customer ticket updates
+  const wsRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (wsRefetchTimerRef.current) clearTimeout(wsRefetchTimerRef.current);
+    };
+  }, []);
+
   const effectiveSalonId = primaryActiveTicket?.salonId || (user as any)?.salonId || undefined;
   useSalonSocket(effectiveSalonId, (event) => {
-    console.log("[Customer Portal /me] Socket event:", event.type);
     if (event.type === "TICKET_EXPIRED" && event.ticket) {
       setExpiredTicket(event.ticket);
       if (typeof window !== "undefined" && event.ticket.salonSlug) {
@@ -378,7 +378,10 @@ function CustomerAccountContent() {
         } catch {}
       }
     }
-    fetchCustomerData();
+    if (wsRefetchTimerRef.current) clearTimeout(wsRefetchTimerRef.current);
+    wsRefetchTimerRef.current = setTimeout(() => {
+      fetchCustomerData();
+    }, 300);
   });
 
   const [cancelTargetTicket, setCancelTargetTicket] = useState<Ticket | null>(null);
@@ -435,7 +438,9 @@ function CustomerAccountContent() {
 
   const handleCopyReferral = () => {
     if (typeof window === "undefined") return;
-    const shareUrl = `${window.location.origin}/s/${preferredSalonSlug || "getsalon"}?ref=${consumerRefCode}`;
+    const shareUrl = preferredSalonSlug
+      ? `${window.location.origin}/s/${encodeURIComponent(preferredSalonSlug)}?ref=${encodeURIComponent(consumerRefCode)}`
+      : `${window.location.origin}/?ref=${encodeURIComponent(consumerRefCode)}`;
     navigator.clipboard.writeText(shareUrl);
     setCopiedReferral(true);
     showToast("Referral link copied to clipboard!", "success");
@@ -444,7 +449,9 @@ function CustomerAccountContent() {
 
   const handleWhatsAppShare = () => {
     if (typeof window === "undefined") return;
-    const shareUrl = `${window.location.origin}/s/${preferredSalonSlug || "getsalon"}?ref=${consumerRefCode}`;
+    const shareUrl = preferredSalonSlug
+      ? `${window.location.origin}/s/${encodeURIComponent(preferredSalonSlug)}?ref=${encodeURIComponent(consumerRefCode)}`
+      : `${window.location.origin}/?ref=${encodeURIComponent(consumerRefCode)}`;
     const text = encodeURIComponent(
       `Hey! Join live queues and skip the wait at salons with EngineQue. Use my referral code *${consumerRefCode}* to get special discounts: ${shareUrl}`
     );
@@ -521,11 +528,11 @@ function CustomerAccountContent() {
           {/* Quick Action: Open Live Pocket Board or Join Live Queue */}
           <Link
             href={
-              primaryActiveTicket
-                ? buildTicketQueueUrl(primaryActiveTicket.salonSlug || preferredSalonSlug || "getsalon", primaryActiveTicket.id)
+              primaryActiveTicket && (primaryActiveTicket.salonSlug || preferredSalonSlug)
+                ? buildTicketQueueUrl(primaryActiveTicket.salonSlug || preferredSalonSlug || "", primaryActiveTicket.id)
                 : preferredSalonSlug
                 ? `/s/${encodeURIComponent(preferredSalonSlug)}/queue`
-                : "/s/getsalon"
+                : "/"
             }
             onClick={() => {
               if (primaryActiveTicket?.salonSlug && typeof window !== "undefined") {
@@ -686,11 +693,11 @@ function CustomerAccountContent() {
 
               <Link
                 href={
-                  primaryActiveTicket
-                    ? buildTicketQueueUrl(primaryActiveTicket.salonSlug || preferredSalonSlug || "getsalon", primaryActiveTicket.id)
+                  primaryActiveTicket && (primaryActiveTicket.salonSlug || preferredSalonSlug)
+                    ? buildTicketQueueUrl(primaryActiveTicket.salonSlug || preferredSalonSlug || "", primaryActiveTicket.id)
                     : preferredSalonSlug
                     ? `/s/${encodeURIComponent(preferredSalonSlug)}/queue`
-                    : "/s/getsalon"
+                    : "/"
                 }
                 onClick={() => {
                   if (primaryActiveTicket?.salonSlug && typeof window !== "undefined") {
@@ -837,7 +844,7 @@ function CustomerAccountContent() {
                           {/* Action CTAs */}
                           <div className="flex flex-col sm:flex-row items-center gap-2 pt-1">
                             <Link
-                              href={`/s/${appt.salonSlug || "royal"}/appointment/${appt.id}`}
+                              href={appt.salonSlug ? `/s/${encodeURIComponent(appt.salonSlug)}/appointment/${encodeURIComponent(appt.id)}` : "/me"}
                               className="w-full sm:flex-1 min-h-[48px] rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 active:scale-95 transition-all"
                             >
                               <QrCode className="h-4 w-4" />
@@ -898,7 +905,7 @@ function CustomerAccountContent() {
                 <p className="text-xs text-slate-300">
                   Your earlier queue token at <strong className="text-white">{expiredTicket.salonName || "the salon"}</strong> expired after business hours. Tap below to join today&apos;s live queue fresh.
                 </p>
-                <Link href={`/s/${encodeURIComponent(expiredTicket.salonSlug || preferredSalonSlug || "getsalon")}/queue`} className="block">
+                <Link href={(expiredTicket.salonSlug || preferredSalonSlug) ? `/s/${encodeURIComponent(expiredTicket.salonSlug || preferredSalonSlug || "")}/queue` : "/"} className="block">
                   <Button size="sm" className="min-h-[44px] w-full sm:w-auto bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs gap-1.5">
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Join Today&apos;s Queue Fresh</span>
@@ -911,8 +918,8 @@ function CustomerAccountContent() {
             {activeTickets.length > 0 && (
               <div className="space-y-4">
                 {activeTickets.map((ticket) => {
-                  const targetSlug = ticket.salonSlug || preferredSalonSlug || "getsalon";
-                  const pocketHref = buildTicketQueueUrl(targetSlug, ticket.id);
+                  const targetSlug = ticket.salonSlug || preferredSalonSlug || "";
+                  const pocketHref = targetSlug ? buildTicketQueueUrl(targetSlug, ticket.id) : "/";
                   return (
                     <Card
                       key={ticket.id}
@@ -1184,7 +1191,7 @@ function CustomerAccountContent() {
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
                   When you visit any partner salon and complete your haircut or grooming session, your digital loyalty stamp card will automatically activate right here!
                 </p>
-                <Link href={preferredSalonSlug ? `/s/${encodeURIComponent(preferredSalonSlug)}` : "/s/getsalon"}>
+                <Link href={preferredSalonSlug ? `/s/${encodeURIComponent(preferredSalonSlug)}` : "/"}>
                   <Button size="sm" className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs mt-2">
                     Browse Partner Salons
                   </Button>
@@ -1648,7 +1655,7 @@ function CustomerAccountContent() {
           isOpen={!!reschedulingAppt}
           onClose={() => setReschedulingAppt(null)}
           appointment={reschedulingAppt}
-          salonSlug={reschedulingAppt.salonSlug || preferredSalonSlug || "getsalon"}
+          salonSlug={reschedulingAppt.salonSlug || preferredSalonSlug || ""}
           onSuccess={(updated) => {
             showToast(`Appointment rescheduled successfully to ${updated.slotStartTime}!`, "success");
             setReschedulingAppt(null);

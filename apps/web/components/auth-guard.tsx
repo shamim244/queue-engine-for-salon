@@ -59,14 +59,17 @@ export function resolveAuthRedirect(
     return "/login";
   }
 
-  // 1. Extract salon slug from redirectParam if present (e.g. /s/:slug or ?salon=:slug)
+  // 1. Validate clean relative URL (block open redirect attacks)
+  const cleanPath = typeof redirectParam === "string" ? redirectParam.trim() : "";
+
+  // Extract salon slug from redirectParam if present (e.g. /s/:slug or ?salon=:slug)
   let extractedSlug: string | null = null;
-  if (redirectParam && typeof redirectParam === "string") {
-    const salonQueryMatch = redirectParam.match(/[?&]salon=([a-zA-Z0-9-_]+)/);
+  if (cleanPath) {
+    const salonQueryMatch = cleanPath.match(/[?&]salon=([a-zA-Z0-9-_]+)/);
     if (salonQueryMatch) {
       extractedSlug = salonQueryMatch[1];
     } else {
-      const sPathMatch = redirectParam.match(/^\/s\/([a-zA-Z0-9-_]+)/);
+      const sPathMatch = cleanPath.match(/^\/s\/([a-zA-Z0-9-_]+)/);
       if (sPathMatch) {
         extractedSlug = sPathMatch[1];
       }
@@ -74,20 +77,18 @@ export function resolveAuthRedirect(
   }
   const effectiveSlug = extractedSlug || defaultSalonSlug;
 
-  // 2. Validate clean relative URL (block open redirect attacks)
   const isSafeRelative =
-    Boolean(redirectParam) &&
-    typeof redirectParam === "string" &&
-    redirectParam.startsWith("/") &&
-    !redirectParam.startsWith("//") &&
-    !redirectParam.includes(":") &&
-    !redirectParam.startsWith("/login");
+    Boolean(cleanPath) &&
+    cleanPath.startsWith("/") &&
+    !cleanPath.startsWith("//") &&
+    !cleanPath.includes("\\") &&
+    !cleanPath.includes(":") &&
+    !/[\r\n\t]/.test(cleanPath) &&
+    !cleanPath.startsWith("/login");
 
-  if (!isSafeRelative || !redirectParam) {
+  if (!isSafeRelative) {
     return getRoleDestination(role, effectiveSlug);
   }
-
-  const cleanPath = redirectParam.trim();
 
   // 3. Role-Based & Origin-Aware Redirection Decision
   switch (role) {

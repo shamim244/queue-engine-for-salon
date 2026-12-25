@@ -90,6 +90,8 @@ export default function TvClient({ slug }: { slug: string }) {
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
 
   const prevCalledIdRef = useRef<string | null>(null);
+  const salonRef = useRef<Salon | null>(null);
+  salonRef.current = salon;
 
   // Digital clock running in client RAM
   useEffect(() => {
@@ -167,6 +169,29 @@ export default function TvClient({ slug }: { slug: string }) {
     }, 12000);
   };
 
+  const refreshActiveTickets = async (salonId: string) => {
+    try {
+      setIsRefreshing(true);
+      const queueRes = await api.queue.getActive(salonId).catch(() => ({ tickets: [] }));
+      const tickets = queueRes?.tickets || [];
+      setActiveTickets(tickets);
+
+      const called = tickets.find((t) => t.status === "CALLED" || t.status === "SUMMONED");
+      if (called) {
+        if (prevCalledIdRef.current !== called.id) {
+          prevCalledIdRef.current = called.id;
+          triggerSummonAlert(called);
+        }
+      } else {
+        prevCalledIdRef.current = null;
+      }
+    } catch (err) {
+      console.warn("TV queue refresh error:", err);
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   const fetchQueueData = async () => {
     try {
       setIsRefreshing(true);
@@ -194,19 +219,7 @@ export default function TvClient({ slug }: { slug: string }) {
       }
 
       if (salonData?.id) {
-        const queueRes = await api.queue.getActive(salonData.id).catch(() => ({ tickets: [] }));
-        const tickets = queueRes?.tickets || [];
-        setActiveTickets(tickets);
-
-        const called = tickets.find((t) => t.status === "CALLED" || t.status === "SUMMONED");
-        if (called) {
-          if (prevCalledIdRef.current !== called.id) {
-            prevCalledIdRef.current = called.id;
-            triggerSummonAlert(called);
-          }
-        } else {
-          prevCalledIdRef.current = null;
-        }
+        await refreshActiveTickets(salonData.id);
       }
     } catch (err) {
       console.warn("TV queue fetch error:", err);
@@ -224,9 +237,11 @@ export default function TvClient({ slug }: { slug: string }) {
     fetchQueueData();
   }, [slug]);
 
-  // Real-time WebSocket connection
+  // Real-time WebSocket connection: refresh active queue only once salon.id is loaded
   const { isConnected, status, reconnectAttempts } = useSalonSocket(salon?.id, (event) => {
-    fetchQueueData();
+    if (salonRef.current?.id) {
+      refreshActiveTickets(salonRef.current.id);
+    }
 
     if (event.type === "TICKET_CALLED" || event.type === "TICKET_SUMMONED") {
       const ticket = event.ticket || (event as any).payload?.ticket;

@@ -51,6 +51,8 @@ export function useSalonSocket(
   const lastSeenRef = useRef<number>(Date.now());
   const connectingStartedAtRef = useRef<number | null>(null);
   const lastProbeAtRef = useRef<number>(0);
+  const lastVisibilityHandleAtRef = useRef<number>(0);
+  const eventDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const isUnmountedRef = useRef(false);
   const callbackRef = useRef(onEvent);
   const connectRef = useRef<() => void>(() => {});
@@ -58,6 +60,20 @@ export function useSalonSocket(
   useEffect(() => {
     callbackRef.current = onEvent;
   }, [onEvent]);
+
+  const dispatchCoalescedEvent = useCallback((event: QueueSocketEvent) => {
+    if (isUnmountedRef.current || !callbackRef.current) return;
+    const key = event.type || "QUEUE_UPDATED";
+    const existing = eventDebounceTimersRef.current.get(key);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      eventDebounceTimersRef.current.delete(key);
+      if (!isUnmountedRef.current && callbackRef.current) {
+        callbackRef.current(event);
+      }
+    }, 250);
+    eventDebounceTimersRef.current.set(key, timer);
+  }, []);
 
   const cleanupTimers = useCallback(() => {
     if (reconnectTimeoutRef.current) {
@@ -76,14 +92,18 @@ export function useSalonSocket(
       clearInterval(pollingIntervalRef.current);
       pollingIntervalRef.current = null;
     }
+    for (const timer of eventDebounceTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    eventDebounceTimersRef.current.clear();
   }, []);
 
   const activateFallback = useCallback(() => {
     if (isUnmountedRef.current || !salonId) return;
 
-    setIsConnected(true);
+    setIsConnected(false);
     setIsConnecting(false);
-    setStatus("connected");
+    setStatus("reconnecting");
     connectingStartedAtRef.current = null;
 
     if (socketRef.current) {
@@ -194,8 +214,7 @@ export function useSalonSocket(
     }
 
     const authToken = getAuthToken();
-    const tokenQuery = authToken ? `&token=${encodeURIComponent(authToken)}` : "";
-    const wsUrl = `${getWsBaseUrl()}?salonId=${encodeURIComponent(salonId)}${tokenQuery}`;
+    const wsUrl = `${getWsBaseUrl()}?salonId=${encodeURIComponent(salonId)}`;
     connectingStartedAtRef.current = Date.now();
     activeSalonIdRef.current = salonId;
 
@@ -241,7 +260,7 @@ export function useSalonSocket(
             return;
           }
           if (callbackRef.current && data) {
-            callbackRef.current(data);
+            dispatchCoalescedEvent(data);
           }
         } catch {
           // Non-JSON message or raw ping/pong response
@@ -292,17 +311,18 @@ export function useSalonSocket(
       }
     }, 12000);
 
-    // 2. Resilient Fast Watchdog (Check every 200ms, 800ms handshake threshold)
+    // 2. Rural 3G/4G-friendly Watchdog (Check every 500ms, 4500ms handshake threshold, paused when hidden)
     watchdogIntervalRef.current = setInterval(() => {
       if (isUnmountedRef.current || !salonId) return;
+      if (typeof document !== "undefined" && document.hidden) return;
 
       const ws = socketRef.current;
       const now = Date.now();
 
-      // Case A: Stuck in CONNECTING state for >= 800ms (e.g. tunnel/proxy has no WS server)
+      // Case A: Stuck in CONNECTING state for >= 4500ms (e.g. tunnel/proxy has no WS server)
       if (ws && ws.readyState === WebSocket.CONNECTING) {
-        if (connectingStartedAtRef.current && now - connectingStartedAtRef.current >= 800) {
-          console.warn("[WebSocket Watchdog] Handshake timed out (>=800ms), switching to silent HTTP polling fallback");
+        if (connectingStartedAtRef.current && now - connectingStartedAtRef.current >= 4500) {
+          console.warn("[WebSocket Watchdog] Handshake timed out (>=4500ms), switching to silent HTTP polling fallback");
           activateFallback();
         }
         return;
@@ -326,15 +346,21 @@ export function useSalonSocket(
           ws.send(JSON.stringify({ type: "PING", timestamp: now }));
         } catch {}
       }
-    }, 200);
+    }, 500);
 
-    // 3. Tab Visibility & Device Network Listeners
+    // 3. Tab Visibility & Device Network Listeners (coalesced with 3000ms cooldown)
     const handleVisibilityChange = () => {
       if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        const now = Date.now();
+        if (now - lastVisibilityHandleAtRef.current < 3000) {
+          return;
+        }
+        lastVisibilityHandleAtRef.current = now;
+
         const ws = socketRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           try {
-            ws.send(JSON.stringify({ type: "PING", timestamp: Date.now() }));
+            ws.send(JSON.stringify({ type: "PING", timestamp: now }));
           } catch {}
           return;
         }
@@ -346,11 +372,10 @@ export function useSalonSocket(
 
         // When in fallback polling mode, trigger an immediate HTTP sync when the user returns to the tab
         if (pollingIntervalRef.current && callbackRef.current && !isUnmountedRef.current && salonId) {
-          callbackRef.current({ type: "QUEUE_UPDATED", salonId });
+          dispatchCoalescedEvent({ type: "QUEUE_UPDATED", salonId });
         }
 
         // Socket leak & storm prevention: only probe WebSocket once every 15s in polling fallback mode
-        const now = Date.now();
         if (pollingIntervalRef.current && now - lastProbeAtRef.current < 15000) {
           return;
         }
@@ -403,7 +428,7 @@ export function useSalonSocket(
         socketRef.current = null;
       }
     };
-  }, [salonId, connect, activateFallback, cleanupTimers]);
+  }, [salonId, connect, activateFallback, cleanupTimers, dispatchCoalescedEvent]);
 
   return {
     isConnected,

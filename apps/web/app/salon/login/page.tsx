@@ -6,6 +6,7 @@ import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { AuthCardLayout } from "@/components/auth/auth-card-layout";
 import { AuthPasswordInput } from "@/components/auth/auth-password-input";
+import { resolveAuthRedirect } from "@/components/auth-guard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -71,13 +72,9 @@ function SalonLoginForm() {
   useEffect(() => {
     if (user) {
       if (user.role === "SALON_OWNER") {
-        router.push(redirectParam?.startsWith("/owner") ? redirectParam : "/owner");
+        router.push(resolveAuthRedirect(redirectParam, "SALON_OWNER"));
       } else if (user.role === "STAFF") {
-        router.push(
-          redirectParam?.startsWith("/staff") || redirectParam?.includes("/station")
-            ? redirectParam
-            : "/staff"
-        );
+        router.push(resolveAuthRedirect(redirectParam, "STAFF"));
       }
     }
   }, [user, redirectParam, router]);
@@ -96,15 +93,21 @@ function SalonLoginForm() {
       const resp = await login(ownerIdentifier.trim(), ownerPassword);
       if (resp.user?.role === "SALON_OWNER") {
         const activeSalonSlug = resp.salon?.slug || (resp.branches && resp.branches.length > 0 ? resp.branches[0].slug : null);
-        if (activeSalonSlug) {
-          router.push(redirectParam?.startsWith("/owner") ? redirectParam : `/owner?salon=${activeSalonSlug}`);
+        const safeTarget = resolveAuthRedirect(redirectParam, "SALON_OWNER");
+        if (redirectParam && safeTarget.startsWith("/owner") && !safeTarget.startsWith("/owner?salon=")) {
+          router.push(safeTarget);
+        } else if (activeSalonSlug) {
+          router.push(`/owner?salon=${encodeURIComponent(activeSalonSlug)}`);
         } else {
           router.push("/register?role=owner");
         }
       } else if (resp.user?.role === "STAFF") {
         const staffSalon = resp.salon?.slug || (resp.staff?.salonId ? resp.branches?.find(b => b.id === resp.staff?.salonId)?.slug : null) || resp.user?.salonId;
-        if (staffSalon) {
-          router.push(`/s/${staffSalon}/station`);
+        const safeTarget = resolveAuthRedirect(redirectParam, "STAFF");
+        if (redirectParam && (safeTarget.startsWith("/staff") || safeTarget.includes("/station"))) {
+          router.push(safeTarget);
+        } else if (staffSalon) {
+          router.push(`/s/${encodeURIComponent(staffSalon)}/station`);
         } else {
           router.push("/staff");
         }
@@ -142,14 +145,24 @@ function SalonLoginForm() {
       const resp = await login(staffIdentifier.trim(), staffPassword);
       if (resp.user?.role === "STAFF") {
         const staffSalon = resp.salon?.slug || (resp.staff?.salonId ? resp.branches?.find(b => b.id === resp.staff?.salonId)?.slug : null) || resp.user?.salonId;
-        if (staffSalon) {
-          router.push(`/s/${staffSalon}/station`);
+        const safeTarget = resolveAuthRedirect(redirectParam, "STAFF");
+        if (redirectParam && (safeTarget.startsWith("/staff") || safeTarget.includes("/station"))) {
+          router.push(safeTarget);
+        } else if (staffSalon) {
+          router.push(`/s/${encodeURIComponent(staffSalon)}/station`);
         } else {
           router.push("/staff");
         }
       } else if (resp.user?.role === "SALON_OWNER") {
         const activeSalonSlug = resp.salon?.slug || (resp.branches && resp.branches.length > 0 ? resp.branches[0].slug : null);
-        router.push(activeSalonSlug ? `/owner?salon=${activeSalonSlug}` : "/register?role=owner");
+        const safeTarget = resolveAuthRedirect(redirectParam, "SALON_OWNER");
+        if (redirectParam && safeTarget.startsWith("/owner") && !safeTarget.startsWith("/owner?salon=")) {
+          router.push(safeTarget);
+        } else if (activeSalonSlug) {
+          router.push(`/owner?salon=${encodeURIComponent(activeSalonSlug)}`);
+        } else {
+          router.push("/register?role=owner");
+        }
       } else {
         await logout();
         setErrorMessage("Access denied: Stylist / Staff credentials required.");

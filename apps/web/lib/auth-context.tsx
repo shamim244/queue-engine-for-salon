@@ -41,13 +41,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (data.staff) setStaff(data.staff);
         if (data.branches) setBranches(data.branches);
       }
-    } catch {
-      // If session expired or invalid
-      setUser(null);
-      setSalon(null);
-      setStaff(null);
-      setAuthToken(null);
-      setTokenState(null);
+    } catch (err: any) {
+      // Only clear session on explicit 401; keep valid session across transient 5xx/offline/timeouts on 3G/4G
+      if (err?.status === 401) {
+        setUser(null);
+        setSalon(null);
+        setStaff(null);
+        setOrganization(null);
+        setBranches([]);
+        setAuthToken(null);
+        setTokenState(null);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -113,34 +117,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setBranches([]);
   };
 
-  const setSelectedSalon = (s: Salon) => {
-    setSalon(s);
-  };
-
-  const demoLogin = async (role: "SUPER_ADMIN" | "SALON_OWNER" | "STAFF" | "CUSTOMER") => {
-    if (role === "SUPER_ADMIN") {
-      await login("admin", "Admin@123");
-    } else if (role === "SALON_OWNER") {
-      await login("owner", "Owner@123");
-    } else if (role === "STAFF") {
-      await login("owner", "Owner@123");
-    } else if (role === "CUSTOMER") {
-      try {
-        await login("customer", "Customer@123");
-      } catch {
-        // Customer session setup
-        const customerUser: AuthUser = {
-          id: "cust-session-01",
-          username: "customer",
-          fullName: "Verified Customer",
-          role: "CUSTOMER",
-          phone: "9876543210",
-          email: "customer@engineque.com",
-          status: "ACTIVE",
-        };
-        setUser(customerUser);
+  const setSelectedSalon = useCallback((s: Salon) => {
+    setSalon((prev) => {
+      if (
+        prev &&
+        prev.id === s.id &&
+        prev.slug === s.slug &&
+        (prev as any).updatedAt === (s as any).updatedAt &&
+        prev.name === s.name &&
+        prev.status === s.status &&
+        prev.operatingMode === s.operatingMode &&
+        prev.stylists?.length === s.stylists?.length &&
+        prev.services?.length === s.services?.length
+      ) {
+        return prev;
       }
-    }
+      return s;
+    });
+  }, []);
+
+  const demoLogin = async (_role: "SUPER_ADMIN" | "SALON_OWNER" | "STAFF" | "CUSTOMER") => {
+    throw new Error("Demo login is disabled. Please sign in with valid credentials.");
   };
 
 

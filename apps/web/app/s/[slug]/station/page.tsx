@@ -56,7 +56,18 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
   const [loadingReport, setLoadingReport] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
 
-  // Immediate Optimistic Cache Hydration (Sub-50ms offline & initial load)
+  // Immediate User-Scoped Optimistic Cache Hydration (never hydrate before auth resolves)
+  const inFlightRef = React.useRef(false);
+  const offlineCacheKey = user?.id ? `station_offline_cache_${user.id}:${slug}` : null;
+  const dailySummaryKey = user?.id ? `station_daily_summary_${user.id}:${slug}` : null;
+  const getTipKey = useCallback(
+    (stylistId?: string | null) => {
+      const todayDate = new Date().toISOString().split("T")[0];
+      return `station_cash_tips_${user?.id || "anon"}:${slug}_${stylistId || "default"}_${todayDate}`;
+    },
+    [slug, user?.id]
+  );
+
   useEffect(() => {
     setIsNotFound(false);
     setSalon(null);
@@ -66,9 +77,12 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
     setSummonedTicket(null);
     setDailyReport(null);
     setLoading(true);
+  }, [slug, user?.id]);
 
+  useEffect(() => {
+    if (authLoading || !user?.id || !offlineCacheKey || !dailySummaryKey) return;
     try {
-      const cachedJson = localStorage.getItem(`station_offline_cache_${slug}`);
+      const cachedJson = localStorage.getItem(offlineCacheKey);
       if (cachedJson) {
         const cached = JSON.parse(cachedJson);
         if (cached.salon) setSalon(cached.salon);
@@ -79,12 +93,12 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
           if (cached.summonedTicket) setSummonedTicket(cached.summonedTicket);
         }
       }
-      const cachedReport = localStorage.getItem(`station_daily_summary_${slug}`);
+      const cachedReport = localStorage.getItem(dailySummaryKey);
       if (cachedReport) {
         setDailyReport(JSON.parse(cachedReport));
       }
     } catch {}
-  }, [slug]);
+  }, [authLoading, user?.id, offlineCacheKey, dailySummaryKey]);
 
   // Android Mobile Segmented View (Low Scroll Cockpit)
   const [mobileTab, setMobileTab] = useState<"chair" | "queue">("chair");
@@ -191,6 +205,8 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
   activeStylistRef.current = activeStylist;
 
   const fetchStationData = useCallback(async () => {
+    if (authLoading || !user || inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const salonRes = await api.salons.get(slug);
       let targetStylist = activeStylistRef.current;
@@ -217,8 +233,8 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
         setActiveStylist((prev) => (prev?.id === targetStylist?.id ? prev : targetStylist));
       }
 
-      if (!quickAddServiceId && salonRes.salon.services?.length > 0) {
-        setQuickAddServiceId(salonRes.salon.services[0].id);
+      if (salonRes.salon.services?.length > 0) {
+        setQuickAddServiceId((prev) => prev || salonRes.salon.services[0].id);
       }
 
       const queueRes = await api.queue.getActive(salonRes.salon.id);
@@ -257,18 +273,20 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
         setEditableBill(150);
       }
 
-      // Persist offline cache snapshot for rural low-connectivity resilience
-      try {
-        const snapshot = {
-          salon: salonRes.salon,
-          tickets,
-          activeStylist: targetStylist,
-          currentlyServing: inService,
-          summonedTicket: called,
-          cachedAt: Date.now(),
-        };
-        localStorage.setItem(`station_offline_cache_${slug}`, JSON.stringify(snapshot));
-      } catch {}
+      // Persist user-scoped offline cache snapshot for rural low-connectivity resilience
+      if (offlineCacheKey) {
+        try {
+          const snapshot = {
+            salon: salonRes.salon,
+            tickets,
+            activeStylist: targetStylist,
+            currentlyServing: inService,
+            summonedTicket: called,
+            cachedAt: Date.now(),
+          };
+          localStorage.setItem(offlineCacheKey, JSON.stringify(snapshot));
+        } catch {}
+      }
 
       // Fetch Staff Daily Shift & Earnings Report
       if (salonRes.salon?.id) {
@@ -276,15 +294,14 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
           const fetchReportFn = api?.queue?.getStaffReport || api?.queue?.getStaffDailyReport;
           const reportRes = fetchReportFn
             ? await fetchReportFn(salonRes.salon.id, targetStylist?.id)
-            : await request<any>(`/api/queue/staff-report/${salonRes.salon.id}${targetStylist?.id ? `?stylistId=${targetStylist.id}` : ""}`);
+            : await request<any>(`/api/queue/staff-report/${encodeURIComponent(salonRes.salon.id)}${targetStylist?.id ? `?stylistId=${encodeURIComponent(targetStylist.id)}` : ""}`);
           if (reportRes && reportRes.success) {
             const calculatedTips = (reportRes.completedTickets || []).reduce((acc: number, t: any) => {
               const diff = (t.paymentAmount || 0) - (t.totalPrice || 0);
               return acc + (diff > 0 ? diff : 0) + (t.tipAmount || 0);
             }, 0);
 
-            const todayDate = new Date().toISOString().split("T")[0];
-            const tipKey = `station_cash_tips_${slug}_${targetStylist?.id || "default"}_${todayDate}`;
+            const tipKey = getTipKey(targetStylist?.id);
             let manualCash = 0;
             try {
               manualCash = Number(localStorage.getItem(tipKey) || 0);
@@ -296,9 +313,11 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
               manualCashTips: manualCash,
             };
             setDailyReport(fullReport);
-            try {
-              localStorage.setItem(`station_daily_summary_${slug}`, JSON.stringify(fullReport));
-            } catch {}
+            if (dailySummaryKey) {
+              try {
+                localStorage.setItem(dailySummaryKey, JSON.stringify(fullReport));
+              } catch {}
+            }
           }
         } catch (repErr) {
           console.warn("Could not fetch live staff report:", repErr);
@@ -314,48 +333,52 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
         if (typeof window !== "undefined") {
           try {
             localStorage.removeItem(`station_offline_cache_${slug}`);
+            if (offlineCacheKey) localStorage.removeItem(offlineCacheKey);
             localStorage.removeItem(`salon_cache_${slug}`);
           } catch {}
         }
         return;
       }
-      // Rural offline resilience fallback: Load from local device cache
-      try {
-        const cachedJson = localStorage.getItem(`station_offline_cache_${slug}`);
-        if (cachedJson) {
-          const cached = JSON.parse(cachedJson);
-          if (cached.salon) setSalon((prev) => prev || cached.salon);
-          if (cached.activeStylist) setActiveStylist((prev) => prev || cached.activeStylist);
-          if (Array.isArray(cached.tickets)) {
-            setActiveTickets(cached.tickets);
-            const target = activeStylistRef.current || cached.activeStylist;
-            const inService = cached.tickets.find((t: any) => {
-              if (t.status !== "IN_SERVICE" && t.status !== "IN_CHAIR") return false;
-              if (!target) return false;
-              if (t.stylistId === target.id || t.servedByStylistId === target.id) return true;
-              if (cached.salon?.stylists?.length === 1) return true;
-              return !cached.salon?.stylists?.some((s: any) => s.id === t.stylistId);
-            }) || null;
-            const called = cached.tickets.find((t: any) => {
-              if (t.status !== "CALLED" && t.status !== "SUMMONED") return false;
-              if (!target) return false;
-              if (t.stylistId === target.id || t.servedByStylistId === target.id) return true;
-              if (cached.salon?.stylists?.length === 1) return true;
-              return !cached.salon?.stylists?.some((s: any) => s.id === t.stylistId);
-            }) || null;
-            setCurrentlyServing(inService);
-            setSummonedTicket(called);
+      // Rural offline resilience fallback: Load from user-scoped local device cache
+      if (offlineCacheKey) {
+        try {
+          const cachedJson = localStorage.getItem(offlineCacheKey);
+          if (cachedJson) {
+            const cached = JSON.parse(cachedJson);
+            if (cached.salon) setSalon((prev) => prev || cached.salon);
+            if (cached.activeStylist) setActiveStylist((prev) => prev || cached.activeStylist);
+            if (Array.isArray(cached.tickets)) {
+              setActiveTickets(cached.tickets);
+              const target = activeStylistRef.current || cached.activeStylist;
+              const inService = cached.tickets.find((t: any) => {
+                if (t.status !== "IN_SERVICE" && t.status !== "IN_CHAIR") return false;
+                if (!target) return false;
+                if (t.stylistId === target.id || t.servedByStylistId === target.id) return true;
+                if (cached.salon?.stylists?.length === 1) return true;
+                return !cached.salon?.stylists?.some((s: any) => s.id === t.stylistId);
+              }) || null;
+              const called = cached.tickets.find((t: any) => {
+                if (t.status !== "CALLED" && t.status !== "SUMMONED") return false;
+                if (!target) return false;
+                if (t.stylistId === target.id || t.servedByStylistId === target.id) return true;
+                if (cached.salon?.stylists?.length === 1) return true;
+                return !cached.salon?.stylists?.some((s: any) => s.id === t.stylistId);
+              }) || null;
+              setCurrentlyServing(inService);
+              setSummonedTicket(called);
+            }
+            setIsOffline(true);
+            showToast("Network unreachable. Working in offline cache mode.", "info");
           }
-          setIsOffline(true);
-          showToast("Network unreachable. Working in offline cache mode.", "info");
+        } catch (cacheErr) {
+          console.error("Failed to restore from offline cache:", cacheErr);
         }
-      } catch (cacheErr) {
-        console.error("Failed to restore from offline cache:", cacheErr);
       }
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [slug, user?.id, user?.staffId, user?.role, authStaff?.id, quickAddServiceId]);
+  }, [slug, authLoading, user, authStaff?.id, offlineCacheKey, dailySummaryKey, getTipKey]);
 
   // Offline Resilience: Network Status Listeners
   useEffect(() => {
@@ -385,8 +408,7 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
   // Daily Shift Earnings Helpers
   const handleAddCashTip = (amount: number) => {
     if (amount <= 0) return;
-    const todayDate = new Date().toISOString().split("T")[0];
-    const tipKey = `station_cash_tips_${slug}_${activeStylist?.id || "default"}_${todayDate}`;
+    const tipKey = getTipKey(activeStylist?.id);
     let currentManual = 0;
     try {
       currentManual = Number(localStorage.getItem(tipKey) || 0);
@@ -412,9 +434,11 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
         totalTipsToday: (base.totalTipsToday || 0) + amount,
         manualCashTips: newManual,
       };
-      try {
-        localStorage.setItem(`station_daily_summary_${slug}`, JSON.stringify(updated));
-      } catch {}
+      if (dailySummaryKey) {
+        try {
+          localStorage.setItem(dailySummaryKey, JSON.stringify(updated));
+        } catch {}
+      }
       return updated;
     });
   };
@@ -429,8 +453,7 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
           const diff = (t.paymentAmount || 0) - (t.totalPrice || 0);
           return acc + (diff > 0 ? diff : 0) + (t.tipAmount || 0);
         }, 0);
-        const todayDate = new Date().toISOString().split("T")[0];
-        const tipKey = `station_cash_tips_${slug}_${activeStylist?.id || "default"}_${todayDate}`;
+        const tipKey = getTipKey(activeStylist?.id);
         let manualCash = 0;
         try {
           manualCash = Number(localStorage.getItem(tipKey) || 0);
@@ -443,9 +466,11 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
           manualCashTips: manualCash,
         };
         setDailyReport(fullReport);
-        try {
-          localStorage.setItem(`station_daily_summary_${slug}`, JSON.stringify(fullReport));
-        } catch {}
+        if (dailySummaryKey) {
+          try {
+            localStorage.setItem(dailySummaryKey, JSON.stringify(fullReport));
+          } catch {}
+        }
         showToast("Daily shift metrics updated!", "success");
       }
     } catch {
@@ -455,9 +480,38 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
     }
   };
 
+  // Load only public salon metadata for login screen when unauthenticated
   useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      let cancelled = false;
+      api.salons
+        .get(slug)
+        .then((res) => {
+          if (cancelled) return;
+          if (res?.salon) {
+            setSalon(res.salon);
+            setIsNotFound(false);
+          } else {
+            setIsNotFound(true);
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (isSalonNotFoundError(err)) {
+            setIsNotFound(true);
+            setSalon(null);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     fetchStationData();
-  }, [fetchStationData]);
+  }, [authLoading, user, slug, fetchStationData]);
 
   // Real-time WebSocket synchronization (memoized callback prevents reconnect churn)
   const onSocketEvent = useCallback((event: any) => {
@@ -522,7 +576,7 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
     return () => clearInterval(interval);
   }, [breakRemainingSeconds]);
 
-  // PIN Input Handling & Verification
+  // PIN Input Handling & Verification (fail closed on any API/network error)
   const verifyPinSubmission = useCallback(async (pin: string) => {
     if (!salon || !activeStylist) return;
     try {
@@ -531,16 +585,15 @@ export default function StaffStationPage({ params }: { params: Promise<{ slug: s
         setIsLocked(false);
         setEnteredPin("");
         setPinError("");
-      }
-    } catch {
-      if (pin === "1234" || pin === (activeStylist.pin || "0000")) {
-        setIsLocked(false);
-        setEnteredPin("");
-        setPinError("");
       } else {
         setPinError("Invalid 4-digit PIN for " + activeStylist.name);
         setEnteredPin("");
       }
+    } catch (err: any) {
+      setPinError(
+        err?.message || "Unable to verify PIN right now. Please check your connection and try again."
+      );
+      setEnteredPin("");
     }
   }, [salon, activeStylist]);
 

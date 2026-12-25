@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState, use } from "react";
+import React, { useEffect, useState, useRef, useCallback, use } from "react";
 import Link from "next/link";
-import { api, getAuthToken, isSalonNotFoundError } from "@/lib/api";
+import { api, getAuthToken, isSalonNotFoundError, pickPublicSalonCache } from "@/lib/api";
 import type { Salon, Ticket } from "@/lib/api";
 import { useSalonSocket } from "@/lib/socket";
 import { useAuth } from "@/lib/auth-context";
@@ -52,28 +52,71 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
   const [appointmentPolicy, setAppointmentPolicy] = useState<{ enabled: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [isNotFound, setIsNotFound] = useState(false);
+  const salonRef = useRef<Salon | null>(null);
+  salonRef.current = salon;
 
-  const fetchSalonAndQueue = async () => {
-    try {
-      let currentSalon: Salon | null = null;
+  const syncQueueState = useCallback(async (currentSalon: Salon, preloadedMyActive?: any) => {
+    const hasAuth = Boolean(user || getAuthToken());
+    const [queueRes, myActiveRes] = await Promise.all([
+      api.queue.getActive(currentSalon.id).then((r) => ({ ok: true, tickets: r.tickets || [] })).catch(() => ({ ok: false, tickets: [] as Ticket[] })),
+      preloadedMyActive !== undefined
+        ? Promise.resolve(preloadedMyActive)
+        : hasAuth
+        ? api.queue.getMyActive({ salonId: currentSalon.id, slug }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const tickets = queueRes.tickets;
+    setActiveTickets(tickets);
+
+    let detectedTicket: Ticket | null = null;
+    if (myActiveRes?.activeTicketForSalon && isActiveTicketStatus(myActiveRes.activeTicketForSalon.status)) {
+      detectedTicket = myActiveRes.activeTicketForSalon;
+    }
+    if (!detectedTicket && typeof window !== "undefined") {
+      let storedTicketId: string | null = null;
+      let storedPhone: string | null = null;
       try {
-        const salonRes = await api.salons.get(slug);
-        if (salonRes?.salon) {
-          currentSalon = salonRes.salon;
-          setSalon(salonRes.salon);
-          setIsNotFound(false);
-          if (typeof window !== "undefined") {
-            try {
-              localStorage.setItem(`salon_cache_${slug}`, JSON.stringify(salonRes.salon));
-            } catch {}
-          }
-        } else {
-          setIsNotFound(true);
-          setSalon(null);
-          return;
-        }
-      } catch (salonErr) {
-        if (isSalonNotFoundError(salonErr)) {
+        storedTicketId = localStorage.getItem(`ticket_${slug}`);
+        storedPhone = localStorage.getItem("customer_phone");
+      } catch {}
+      detectedTicket = findMatchingActiveTicket(tickets, {
+        ticketId: storedTicketId,
+        userPhone: user?.phone || storedPhone,
+      });
+      if (!detectedTicket && queueRes.ok && storedTicketId) {
+        try {
+          localStorage.removeItem(`ticket_${slug}`);
+        } catch {}
+      }
+    }
+    if (detectedTicket && typeof window !== "undefined") {
+      try {
+        localStorage.setItem(`ticket_${slug}`, detectedTicket.id);
+      } catch {}
+    }
+    setMyActiveTicket(detectedTicket);
+  }, [slug, user]);
+
+  const fetchSalonAndQueue = useCallback(async () => {
+    try {
+      const hasAuth = Boolean(user || getAuthToken());
+      const [salonOutcome, policyRes, myActiveRes] = await Promise.all([
+        api.salons.get(slug).then(
+          (res) => ({ ok: true as const, res }),
+          (err) => ({ ok: false as const, err })
+        ),
+        api.appointments.getPolicy(slug).catch(() => null),
+        hasAuth
+          ? api.queue.getMyActive({ slug }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (policyRes?.policy) {
+        setAppointmentPolicy(policyRes.policy);
+      }
+
+      if (!salonOutcome.ok) {
+        if (isSalonNotFoundError(salonOutcome.err)) {
           setIsNotFound(true);
           setSalon(null);
           if (typeof window !== "undefined") {
@@ -83,51 +126,27 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
           }
           return;
         }
-        throw salonErr;
+        throw salonOutcome.err;
       }
 
-      if (currentSalon?.id) {
-        const hasAuth = Boolean(user || getAuthToken());
-        const [queueRes, policyRes, myActiveRes] = await Promise.all([
-          api.queue.getActive(currentSalon.id).then((r) => ({ ok: true, tickets: r.tickets || [] })).catch(() => ({ ok: false, tickets: [] as Ticket[] })),
-          api.appointments.getPolicy(slug).catch(() => null),
-          hasAuth
-            ? api.queue.getMyActive({ salonId: currentSalon.id, slug }).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-        const tickets = queueRes.tickets;
-        setActiveTickets(tickets);
-        if (policyRes?.policy) {
-          setAppointmentPolicy(policyRes.policy);
-        }
+      const salonRes = salonOutcome.res;
+      if (!salonRes?.salon) {
+        setIsNotFound(true);
+        setSalon(null);
+        return;
+      }
 
-        let detectedTicket: Ticket | null = null;
-        if (myActiveRes?.activeTicketForSalon && isActiveTicketStatus(myActiveRes.activeTicketForSalon.status)) {
-          detectedTicket = myActiveRes.activeTicketForSalon;
-        }
-        if (!detectedTicket && typeof window !== "undefined") {
-          let storedTicketId: string | null = null;
-          let storedPhone: string | null = null;
-          try {
-            storedTicketId = localStorage.getItem(`ticket_${slug}`);
-            storedPhone = localStorage.getItem("customer_phone");
-          } catch {}
-          detectedTicket = findMatchingActiveTicket(tickets, {
-            ticketId: storedTicketId,
-            userPhone: user?.phone || storedPhone,
-          });
-          if (!detectedTicket && queueRes.ok && storedTicketId) {
-            try {
-              localStorage.removeItem(`ticket_${slug}`);
-            } catch {}
-          }
-        }
-        if (detectedTicket && typeof window !== "undefined") {
-          try {
-            localStorage.setItem(`ticket_${slug}`, detectedTicket.id);
-          } catch {}
-        }
-        setMyActiveTicket(detectedTicket);
+      const currentSalon = salonRes.salon;
+      setSalon(currentSalon);
+      setIsNotFound(false);
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem(`salon_cache_${slug}`, JSON.stringify(pickPublicSalonCache(currentSalon)));
+        } catch {}
+      }
+
+      if (currentSalon.id) {
+        await syncQueueState(currentSalon, myActiveRes);
       }
     } catch (err: any) {
       if (typeof window !== "undefined" && localStorage.getItem(`salon_cache_${slug}`)) {
@@ -138,7 +157,7 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
     } finally {
       setLoading(false);
     }
-  };
+  }, [slug, user, syncQueueState]);
 
   useEffect(() => {
     setIsNotFound(false);
@@ -162,14 +181,16 @@ export default function CustomerStorefrontPage({ params }: { params: Promise<{ s
   }, [slug]);
 
   useEffect(() => {
-    if (salon?.id && user) {
-      fetchSalonAndQueue();
+    if (salonRef.current?.id && user) {
+      syncQueueState(salonRef.current);
     }
-  }, [user?.id, user?.phone]);
+  }, [user?.id, user?.phone, syncQueueState]);
 
-  // Real-time WebSocket hook
+  // Real-time WebSocket hook: only refresh dynamic queue state, not static catalog
   useSalonSocket(salon?.id, () => {
-    fetchSalonAndQueue();
+    if (salonRef.current?.id) {
+      syncQueueState(salonRef.current);
+    }
   });
 
   const chairsServing = activeTickets.filter(

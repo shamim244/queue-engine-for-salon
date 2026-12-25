@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { api, setAuthToken } from "@/lib/api";
 import { AuthCardLayout } from "@/components/auth/auth-card-layout";
 import { AuthPasswordInput } from "@/components/auth/auth-password-input";
+import { resolveAuthRedirect } from "@/components/auth-guard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -62,7 +63,7 @@ function ConsumerLoginForm() {
   useEffect(() => {
     if (user) {
       if (user.role === "CUSTOMER") {
-        router.push(redirectParam || "/me");
+        router.push(resolveAuthRedirect(redirectParam, "CUSTOMER"));
       }
     }
   }, [user, redirectParam, router]);
@@ -80,7 +81,7 @@ function ConsumerLoginForm() {
     try {
       const resp = await login(loginIdentifier.trim(), loginPassword);
       if (resp.user && resp.user.role === "CUSTOMER") {
-        router.push(redirectParam || "/me");
+        router.push(resolveAuthRedirect(redirectParam, "CUSTOMER"));
       } else {
         // Strict boundary: Admins and Partners cannot login on consumer portal
         await logout();
@@ -149,7 +150,7 @@ function ConsumerLoginForm() {
         }
         setSuccessMessage("Account created successfully! Redirecting...");
         setTimeout(() => {
-          router.push(redirectParam || "/me");
+          router.push(resolveAuthRedirect(redirectParam, "CUSTOMER"));
         }, 1200);
       } else {
         setErrorMessage(resp.message || "Failed to create customer account.");

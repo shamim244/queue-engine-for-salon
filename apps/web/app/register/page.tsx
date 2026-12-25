@@ -5,13 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Store,
-  Building2,
   Check,
-  Eye,
-  EyeOff,
-  Sparkles,
   ArrowRight,
-  ShieldCheck,
   QrCode,
   Tv,
   Armchair,
@@ -20,11 +15,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PhoneInput } from "@/components/ui/phone-input";
 import { api, setAuthToken } from "@/lib/api";
-import { slugify, getStandardSalonPreset } from "@/lib/onboarding";
+import { resolveAuthRedirect } from "@/components/auth-guard";
 import { UniversalSalonOnboardingWizard } from "@/components/onboarding/universal-onboarding-wizard";
 
 function RegisterContent() {
@@ -56,17 +50,6 @@ function RegisterContent() {
   const [custLoading, setCustLoading] = useState(false);
   const [custError, setCustError] = useState<string | null>(null);
 
-  // Salon Owner registration state
-  const [salonName, setSalonName] = useState("");
-  const [salonSlug, setSalonSlug] = useState("");
-  const [phone, setPhone] = useState("");
-  const [ownerName, setOwnerName] = useState("");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<{
     slug: string;
     salonName: string;
@@ -103,7 +86,7 @@ function RegisterContent() {
       if (resp.success && resp.token) {
         setAuthToken(resp.token);
         const redirectParam = searchParams.get("redirect");
-        router.push(redirectParam || "/me");
+        router.push(resolveAuthRedirect(redirectParam, "CUSTOMER"));
       } else {
         setCustError(resp.message || "Failed to create account. Please try again.");
       }
@@ -111,96 +94,6 @@ function RegisterContent() {
       setCustError(err.message || "Failed to create customer account");
     } finally {
       setCustLoading(false);
-    }
-  };
-
-
-  const handleNameChange = (val: string) => {
-    setSalonName(val);
-    const generated = slugify(val);
-    setSalonSlug(generated);
-    if (!username) {
-      setUsername(generated.replace(/-/g, "_"));
-    }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (!salonName.trim()) {
-      setError("Salon name is required");
-      return;
-    }
-    if (!salonSlug.trim()) {
-      setError("Custom salon URL slug is required");
-      return;
-    }
-    if (!phone.trim() || phone.trim() === "+91") {
-      setError("Valid salon phone number is required");
-      return;
-    }
-    if (!username.trim()) {
-      setError("Owner username is required");
-      return;
-    }
-    if (!password || password.length < 6) {
-      setError("Password must be at least 6 characters long");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const preset = getStandardSalonPreset(salonName, ownerName);
-
-      const refParam = searchParams.get("ref") || searchParams.get("partner");
-      let partnerCode = refParam?.trim().toUpperCase();
-      if (!partnerCode && typeof document !== "undefined") {
-        const match = document.cookie.match(/(?:^|;\s*)partner_ref=([^;]+)/);
-        if (match) partnerCode = decodeURIComponent(match[1]).trim().toUpperCase();
-      }
-
-      const payload = {
-        name: salonName.trim(),
-        slug: salonSlug.trim(),
-        phone: phone.trim(),
-        countryCode: "+91",
-        currency: "INR",
-        partnerCode: partnerCode || undefined,
-        ownerUser: {
-          username: username.trim(),
-          password: password,
-          name: ownerName.trim() || username.trim(),
-          phone: phone.trim(),
-        },
-        stylists: preset.stylists,
-        services: preset.services,
-      };
-
-      const result = await api.admin.onboard(payload);
-
-      if (result.success) {
-        if (result.ownerUser?.id) {
-          // Attempt automatic login to set credentials
-          try {
-            const loginResp = await api.auth.login(username.trim(), password);
-            if (loginResp?.token) {
-              setAuthToken(loginResp.token);
-            }
-          } catch {}
-        }
-
-        setSuccessData({
-          slug: result.salon.slug,
-          salonName: result.salon.name,
-        });
-      } else {
-        setError(result.message || "Failed to register salon");
-      }
-    } catch (err: any) {
-      setError(err.message || "Failed to register salon");
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -480,10 +373,10 @@ function RegisterContent() {
                   Launch Owner Hub &rarr;
                 </Button>
               </Link>
-              {(username || custUsername) && (
-                <Link href={`/salon/login?tab=owner&identifier=${encodeURIComponent(username || custUsername)}`}>
+              {custUsername && (
+                <Link href={`/salon/login?tab=owner&identifier=${encodeURIComponent(custUsername)}`}>
                   <Button size="lg" variant="outline" className="border-amber-500/40 text-amber-300 hover:bg-amber-500/10 font-bold px-6 gap-2">
-                    <span>Sign In with @{username || custUsername}</span>
+                    <span>Sign In with @{custUsername}</span>
                     <ExternalLink className="w-4 h-4" />
                   </Button>
                 </Link>
@@ -510,165 +403,6 @@ function RegisterContent() {
               </p>
             </div>
             <UniversalSalonOnboardingWizard mode="PUBLIC" />
-          </div>
-        )}
-        {false && (
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/60 p-6 sm:p-10 shadow-2xl">
-            <div className="mb-8 pb-6 border-b border-slate-800">
-              <Badge variant="purple" className="mb-2 text-xs">Self-Service Onboarding</Badge>
-              <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Register Your Salon
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                Launch your salon queue engine in 3 minutes. Zero setup fee.
-              </p>
-            </div>
-
-            {error && (
-              <div className="mb-6 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium">
-                {error}
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-6">
-              {/* Salon Details */}
-              <div className="space-y-4">
-                <h3 className="text-sm font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                  <Store className="h-4 w-4 text-blue-400" />
-                  1. Salon Brand &amp; Location
-                </h3>
-
-                <div>
-                  <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                    Salon Name <span className="text-rose-400">*</span>
-                  </label>
-                  <Input
-                    placeholder="e.g. Royal Traditional Barber or Aura Luxe Salon"
-                    value={salonName}
-                    onChange={(e) => handleNameChange(e.target.value)}
-                    required
-                    maxLength={80}
-                    className="bg-slate-950/80 border-slate-700 text-sm"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                      Custom URL Slug <span className="text-rose-400">*</span>
-                    </label>
-                    <div className="relative flex items-center">
-                      <span className="absolute left-3 text-xs text-slate-500 font-mono">/s/</span>
-                      <Input
-                        placeholder="royal-barber"
-                        value={salonSlug}
-                        onChange={(e) => setSalonSlug(slugify(e.target.value))}
-                        required
-                        maxLength={50}
-                        className="bg-slate-950/80 border-slate-700 text-sm pl-8 font-mono text-blue-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                      Salon Phone Number <span className="text-rose-400">*</span>
-                    </label>
-                    <Input
-                      placeholder="+91 98765 43210"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      required
-                      maxLength={18}
-                      className="bg-slate-950/80 border-slate-700 text-sm font-mono"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Owner Account */}
-              <div className="space-y-4 pt-4 border-t border-slate-800">
-                <h3 className="text-sm font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                  2. Salon Owner Account Credentials
-                </h3>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                      Owner Full Name
-                    </label>
-                    <Input
-                      placeholder="e.g. Ramesh Kumar"
-                      value={ownerName}
-                      onChange={(e) => setOwnerName(e.target.value)}
-                      maxLength={80}
-                      className="bg-slate-950/80 border-slate-700 text-sm"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                      Admin Username <span className="text-rose-400">*</span>
-                    </label>
-                    <Input
-                      placeholder="e.g. ramesh_owner"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      required
-                      maxLength={40}
-                      className="bg-slate-950/80 border-slate-700 text-sm font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                    Secure Password (min 6 chars) <span className="text-rose-400">*</span>
-                  </label>
-                  <div className="relative">
-                    <Input
-                      type={showPassword ? "text" : "password"}
-                      placeholder="••••••••"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      required
-                      minLength={6}
-                      maxLength={80}
-                      className="bg-slate-950/80 border-slate-700 text-sm pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-4">
-                <Button
-                  type="submit"
-                  disabled={loading}
-                  size="lg"
-                  className="w-full bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 hover:from-blue-500 hover:to-indigo-500 text-white font-bold h-12 shadow-lg shadow-blue-600/30 gap-2"
-                >
-                  {loading ? (
-                    "Provisioning Salon Engine..."
-                  ) : (
-                    <>
-                      <span>Launch Your Salon Engine Now</span>
-                      <ArrowRight className="h-4 w-4" />
-                    </>
-                  )}
-                </Button>
-                <p className="text-center text-[11px] text-slate-500 mt-2.5">
-                  By registering, you agree to our terms of service. 14-day free trial on all plans.
-                </p>
-              </div>
-            </form>
           </div>
         )}
       </main>
