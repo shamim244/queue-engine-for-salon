@@ -142,7 +142,7 @@ export function StaffRosterCard({
 
         {/* Dedicated Modify & Manage Page Primary CTA */}
         <Link
-          href={`/owner/staff/${user.id}?salon=${salonSlug || "ramesh-barber"}`}
+          href={`/owner/staff/${user.id}${salonSlug ? `?salon=${encodeURIComponent(salonSlug)}` : ""}`}
           className="w-full inline-flex items-center justify-center rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs gap-2 min-h-[44px] transition-all shadow-md active:scale-95"
         >
           <SlidersHorizontal className="h-4 w-4" />
