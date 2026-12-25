@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback, Suspense } from "react";
+import React, { useEffect, useState, useCallback, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { resolveAuthorizedOwnerSlug } from "@/lib/owner-tenant";
@@ -73,72 +73,185 @@ function OwnerDashboardContent() {
   );
   const [currentSalon, setCurrentSalon] = useState<Salon | null>(null);
 
+  const setSelectedSalonRef = useRef(setSelectedSalon);
+  const authSalonRef = useRef(salon);
+  const lastSyncedSalonKeyRef = useRef<string>("");
+  const inFlightRef = useRef(false);
+  const lastFetchAtRef = useRef(0);
+  const wsCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  setSelectedSalonRef.current = setSelectedSalon;
+  authSalonRef.current = salon;
+
+  const cacheKey = user?.id && currentSlug ? `eq_cache:${user.id}:${currentSlug}:owner_dashboard` : null;
+
+  // Hydrate instantly from user-scoped SWR cache on slow 3G/4G before background refresh
+  useEffect(() => {
+    if (!cacheKey || typeof window === "undefined") return;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (!raw) return;
+      const cached = JSON.parse(raw);
+      if (cached?.salon) setCurrentSalon(cached.salon);
+      if (cached?.metrics) setMetrics(cached.metrics);
+      if (Array.isArray(cached?.activeTickets)) setActiveTickets(cached.activeTickets);
+      if ("pendingPaymentOrder" in cached) setPendingPaymentOrder(cached.pendingPaymentOrder || null);
+      if ("rejectedPaymentOrder" in cached) setRejectedPaymentOrder(cached.rejectedPaymentOrder || null);
+      setLoading(false);
+    } catch {
+      // ignore corrupted cache entry
+    }
+  }, [cacheKey]);
+
+  const applyOrders = (orders: PaymentOrder[] | undefined) => {
+    if (!orders || orders.length === 0) {
+      setPendingPaymentOrder(null);
+      setRejectedPaymentOrder(null);
+      return { pending: null as PaymentOrder | null, rejected: null as PaymentOrder | null };
+    }
+    const pending = orders.find((o) => o.status === "PENDING_APPROVAL") || null;
+    const rejected = pending ? null : orders.find((o) => o.status === "REJECTED") || null;
+    setPendingPaymentOrder(pending);
+    setRejectedPaymentOrder(rejected);
+    return { pending, rejected };
+  };
+
+  const syncSelectedSalonIfChanged = (nextSalon: Salon) => {
+    const syncKey = `${nextSalon.id}:${(nextSalon as any).updatedAt || nextSalon.name || ""}:${nextSalon.stylists?.length || 0}`;
+    if (lastSyncedSalonKeyRef.current !== syncKey) {
+      lastSyncedSalonKeyRef.current = syncKey;
+      setSelectedSalonRef.current(nextSalon);
+    }
+  };
+
   const refreshData = useCallback(async () => {
     if (!currentSlug) {
       setLoading(false);
       return;
     }
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    lastFetchAtRef.current = Date.now();
     try {
-      const salonRes = await api.salons.get(currentSlug);
-      if (!salonRes.salon) return;
-      setCurrentSalon(salonRes.salon);
-      setSelectedSalon(salonRes.salon);
-      const [metricsRes, queueRes] = await Promise.all([
-        api.salons.getMetrics(salonRes.salon.id),
-        api.queue.getActive(salonRes.salon.id),
-      ]);
-      setMetrics({
-        todayServedCount: metricsRes.todayServedCount || 0,
-        todayRevenue: metricsRes.todayRevenue || 0,
-        averageServiceDurationMinutes: metricsRes.averageServiceDurationMinutes || 25,
-      });
-      setActiveTickets(queueRes.tickets || []);
+      const matchedAuthSalon =
+        authSalonRef.current && authSalonRef.current.slug === currentSlug
+          ? authSalonRef.current
+          : null;
 
-      // Check organization payment orders for pending verification or rejection
-      const orgId = salonRes.salon.organizationId || salon?.organizationId;
-      if (orgId) {
+      let resolvedSalon: Salon | null = null;
+      let metricsRes: any = null;
+      let queueRes: any = null;
+      let ordersRes: { orders?: PaymentOrder[] } | null = null;
+
+      if (matchedAuthSalon?.id) {
+        const orgId = matchedAuthSalon.organizationId;
+        const [salonRes, mRes, qRes, oRes] = await Promise.all([
+          api.salons.get(currentSlug),
+          api.salons.getMetrics(matchedAuthSalon.id),
+          api.queue.getActive(matchedAuthSalon.id),
+          orgId
+            ? api.payments.getOrders({ organizationId: orgId, limit: 10 }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        resolvedSalon = salonRes.salon || matchedAuthSalon;
+        metricsRes = mRes;
+        queueRes = qRes;
+        ordersRes = oRes;
+      } else {
+        const salonRes = await api.salons.get(currentSlug);
+        if (!salonRes.salon) return;
+        resolvedSalon = salonRes.salon;
+        const orgId = resolvedSalon.organizationId;
+        const [mRes, qRes, oRes] = await Promise.all([
+          api.salons.getMetrics(resolvedSalon.id),
+          api.queue.getActive(resolvedSalon.id),
+          orgId
+            ? api.payments.getOrders({ organizationId: orgId, limit: 10 }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        metricsRes = mRes;
+        queueRes = qRes;
+        ordersRes = oRes;
+      }
+
+      if (!resolvedSalon) return;
+      setCurrentSalon(resolvedSalon);
+      syncSelectedSalonIfChanged(resolvedSalon);
+
+      const nextMetrics = {
+        todayServedCount: metricsRes?.todayServedCount || 0,
+        todayRevenue: metricsRes?.todayRevenue || 0,
+        averageServiceDurationMinutes: metricsRes?.averageServiceDurationMinutes || 25,
+      };
+      const nextTickets = queueRes?.tickets || [];
+      setMetrics(nextMetrics);
+      setActiveTickets(nextTickets);
+
+      const { pending, rejected } = ordersRes
+        ? applyOrders(ordersRes.orders)
+        : { pending: null, rejected: null };
+
+      if (cacheKey && typeof window !== "undefined") {
         try {
-          const ordersRes = await api.payments.getOrders({
-            organizationId: orgId,
-            limit: 10,
-          });
-          if (ordersRes.orders && ordersRes.orders.length > 0) {
-            const pending = ordersRes.orders.find((o) => o.status === "PENDING_APPROVAL");
-            setPendingPaymentOrder(pending || null);
-            if (!pending) {
-              const rejected = ordersRes.orders.find((o) => o.status === "REJECTED");
-              setRejectedPaymentOrder(rejected || null);
-            } else {
-              setRejectedPaymentOrder(null);
-            }
-          }
+          localStorage.setItem(
+            cacheKey,
+            JSON.stringify({
+              salon: resolvedSalon,
+              metrics: nextMetrics,
+              activeTickets: nextTickets,
+              pendingPaymentOrder: pending,
+              rejectedPaymentOrder: rejected,
+              cachedAt: Date.now(),
+            })
+          );
         } catch {
-          // non-fatal order status fetch
+          // ignore storage quota errors
         }
       }
     } catch (err) {
       console.error("Failed to refresh owner metrics:", err);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [currentSlug, salon, setSelectedSalon]);
+  }, [currentSlug, cacheKey]);
 
   useEffect(() => {
     refreshData();
+    return () => {
+      if (wsCooldownTimerRef.current) {
+        clearTimeout(wsCooldownTimerRef.current);
+        wsCooldownTimerRef.current = null;
+      }
+    };
+  }, [refreshData]);
+
+  const scheduleThrottledRefresh = useCallback(() => {
+    const elapsed = Date.now() - lastFetchAtRef.current;
+    if (!inFlightRef.current && elapsed >= 300) {
+      refreshData();
+      return;
+    }
+    if (wsCooldownTimerRef.current) return;
+    wsCooldownTimerRef.current = setTimeout(() => {
+      wsCooldownTimerRef.current = null;
+      refreshData();
+    }, Math.max(50, 300 - elapsed));
   }, [refreshData]);
 
   // Real-time WebSocket updates for this salon
-  useSalonSocket(salon?.id, (event) => {
+  const activeSalonId = currentSalon?.id || salon?.id;
+  useSalonSocket(activeSalonId, (event) => {
     console.log("[Owner Front Desk] Live Socket event:", event.type);
-    refreshData();
+    scheduleThrottledRefresh();
   });
 
   // Action Handlers
   const handleCallNext = async (stylistId?: string) => {
-    if (!salon) return;
+    if (!activeSalonId) return;
     setActionLoadingId("CALL_NEXT");
     try {
-      const res = await api.queue.callNext(salon.id, stylistId);
+      const res = await api.queue.callNext(activeSalonId, stylistId);
       if (res.success && res.ticket) {
         showToast(`Called ticket #${res.ticket.ticketNumber} (${res.ticket.customerName})`, "success");
         await refreshData();

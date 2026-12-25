@@ -42,60 +42,6 @@ import {
   Copy,
 } from "lucide-react";
 
-interface BillingTransaction {
-  id: string;
-  invoiceNo: string;
-  orgName: string;
-  tier: "STARTER" | "PRO" | "ENTERPRISE";
-  amount: number;
-  date: string;
-  status: "PAID" | "PENDING" | "PROCESSING";
-  method: "UPI AutoPay" | "NetBanking" | "Corporate Card";
-}
-
-const sampleTransactions: BillingTransaction[] = [
-  {
-    id: "tx-101",
-    invoiceNo: "EQ-INV-2026-1101",
-    orgName: "Aura Luxury Wellness Chain",
-    tier: "ENTERPRISE",
-    amount: 4999,
-    date: "Nov 01, 2026",
-    status: "PAID",
-    method: "Corporate Card",
-  },
-  {
-    id: "tx-102",
-    invoiceNo: "EQ-INV-2026-1102",
-    orgName: "Ramesh Traditional Barber",
-    tier: "STARTER",
-    amount: 499,
-    date: "Nov 01, 2026",
-    status: "PAID",
-    method: "UPI AutoPay",
-  },
-  {
-    id: "tx-103",
-    invoiceNo: "EQ-INV-2026-1028",
-    orgName: "Metro Grooming Studio",
-    tier: "PRO",
-    amount: 1499,
-    date: "Oct 28, 2026",
-    status: "PAID",
-    method: "UPI AutoPay",
-  },
-  {
-    id: "tx-104",
-    invoiceNo: "EQ-INV-2026-1025",
-    orgName: "Royal Looks Barbershop",
-    tier: "PRO",
-    amount: 1499,
-    date: "Oct 25, 2026",
-    status: "PAID",
-    method: "NetBanking",
-  },
-];
-
 const featureLabelMap: Record<string, string> = {};
 for (const f of ALL_PLAN_FEATURES) {
   featureLabelMap[f.id] = f.label;
@@ -106,8 +52,6 @@ export default function AdminBillingPage() {
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [loading, setLoading] = useState(true);
   const [updatingOrgId, setUpdatingOrgId] = useState<string | null>(null);
-  const [invoiceSearch, setInvoiceSearch] = useState("");
-  const [invoiceFilter, setInvoiceFilter] = useState<string>("ALL");
 
   // Plan Creator Modal state
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
@@ -123,7 +67,7 @@ export default function AdminBillingPage() {
   // Gateway Settings State
   const [gatewayConfig, setGatewayConfig] = useState<PaymentGatewayConfig>({
     upiManualEnabled: true,
-    upiVpa: "salonpayments@icici",
+    upiVpa: "",
     upiMerchantName: "Salon Queue SaaS",
     cashEnabled: true,
     cashInstructions: "Pay at salon head office or deposit cash into our designated bank account.",
@@ -299,16 +243,6 @@ export default function AdminBillingPage() {
   const proCount = organizations.filter((o) => o.tier === "PRO").length;
   const enterpriseCount = organizations.filter((o) => o.tier === "ENTERPRISE").length;
 
-  const filteredInvoices = sampleTransactions.filter((tx) => {
-    const matchesFilter = invoiceFilter === "ALL" || tx.tier === invoiceFilter;
-    const matchesSearch =
-      invoiceSearch.trim() === "" ||
-      tx.invoiceNo.toLowerCase().includes(invoiceSearch.toLowerCase()) ||
-      tx.orgName.toLowerCase().includes(invoiceSearch.toLowerCase()) ||
-      tx.method.toLowerCase().includes(invoiceSearch.toLowerCase());
-    return matchesFilter && matchesSearch;
-  });
-
   return (
     <div className="space-y-8 animate-in fade-in duration-300">
       {/* Toast Alert Banner */}
@@ -381,7 +315,7 @@ export default function AdminBillingPage() {
               <TrendingUp className="h-4 w-4 text-emerald-400" />
             </CardDescription>
             <CardTitle className="text-2xl text-white font-extrabold">
-              {formatCurrency(totalMRR || 6997)}
+              {formatCurrency(totalMRR)}
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -399,7 +333,7 @@ export default function AdminBillingPage() {
               <Building className="h-4 w-4 text-blue-400" />
             </CardDescription>
             <CardTitle className="text-2xl text-white font-extrabold">
-              {organizations.length || 2} Tenants
+              {organizations.length} Tenants
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -966,7 +900,7 @@ export default function AdminBillingPage() {
                     Merchant UPI ID (VPA):
                   </label>
                   <Input
-                    placeholder="e.g. salonpayments@icici"
+                    placeholder="e.g. merchant@bank"
                     value={gatewayConfig.upiVpa}
                     onChange={(e) =>
                       setGatewayConfig({ ...gatewayConfig, upiVpa: e.target.value })

@@ -30,7 +30,7 @@ export default function PaymentGatewaySettingsPage() {
 
   const [config, setConfig] = useState<PaymentGatewayConfig>({
     upiManualEnabled: true,
-    upiVpa: "salonpayments@icici",
+    upiVpa: "",
     upiMerchantName: "Queue Engine SaaS",
     cashEnabled: true,
     cashInstructions: "Pay at main cash desk or deposit directly to bank account.",
@@ -196,7 +196,7 @@ export default function PaymentGatewaySettingsPage() {
                   <Input
                     value={config.upiVpa || ""}
                     onChange={(e) => setConfig({ ...config, upiVpa: e.target.value })}
-                    placeholder="salonpayments@icici"
+                    placeholder="merchant@bank"
                     disabled={!config.upiManualEnabled}
                     className="bg-slate-950 border-slate-700 text-white font-mono text-xs"
                   />

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, Suspense } from "react";
+import React, { useEffect, useState, useRef, useCallback, Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
@@ -39,9 +39,13 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
   const [isOnBreak, setIsOnBreak] = useState(false);
   const [breakTimer, setBreakTimer] = useState<number | null>(null);
 
-  const effectiveSlug = salon?.slug || "ramesh-barber";
-  const effectiveSalonId = salon?.id || "salon-rural-01";
+  const effectiveSlug = salon?.slug || "";
+  const effectiveSalonId = salon?.id || "";
   const stylistId = staff?.id || (user as any)?.staffId;
+  const reportInFlightRef = useRef(false);
+  const lastReportAtRef = useRef(0);
+  const wsCooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isDashboardRoute = pathname === "/staff";
 
   // Close mobile drawer on route change
   useEffect(() => {
@@ -65,9 +69,10 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
     };
   }, [isMobileMenuOpen]);
 
-  // Fetch Daily Shift Performance for Sidebar Card
-  useEffect(() => {
-    if (!effectiveSalonId) return;
+  const fetchShiftStats = useCallback(() => {
+    if (!effectiveSalonId || reportInFlightRef.current) return;
+    reportInFlightRef.current = true;
+    lastReportAtRef.current = Date.now();
     api.queue.getStaffReport(effectiveSalonId, stylistId)
       .then((rep) => {
         if (rep && rep.success) {
@@ -77,21 +82,52 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        reportInFlightRef.current = false;
+      });
   }, [effectiveSalonId, stylistId]);
 
-  // WebSocket Live Sync for Shift Telemetry
-  useSalonSocket(effectiveSalonId, () => {
-    api.queue.getStaffReport(effectiveSalonId, stylistId)
-      .then((rep) => {
-        if (rep && rep.success) {
-          setDailyStats({
-            revenue: rep.totalRevenueToday || 0,
-            served: rep.totalServedToday || 0,
-          });
-        }
-      })
-      .catch(() => {});
+  // Listen for report updates published by /staff page to avoid duplicate getStaffReport calls
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onReport = (e: Event) => {
+      const detail = (e as CustomEvent<{ revenue: number; served: number }>).detail;
+      if (detail) setDailyStats(detail);
+    };
+    window.addEventListener("eq:staff-report", onReport);
+    return () => window.removeEventListener("eq:staff-report", onReport);
+  }, []);
+
+  // Fetch Daily Shift Performance for Sidebar Card (skip on /staff where page owns the report fetch)
+  useEffect(() => {
+    if (!effectiveSalonId || isDashboardRoute) return;
+    fetchShiftStats();
+  }, [effectiveSalonId, isDashboardRoute, fetchShiftStats]);
+
+  // Cleanup WS cooldown timer on unmount
+  useEffect(() => {
+    return () => {
+      if (wsCooldownRef.current) {
+        clearTimeout(wsCooldownRef.current);
+        wsCooldownRef.current = null;
+      }
+    };
+  }, []);
+
+  // WebSocket Live Sync for Shift Telemetry (throttled; skipped on /staff where page handles WS)
+  useSalonSocket(isDashboardRoute ? undefined : effectiveSalonId || undefined, () => {
+    if (!effectiveSalonId || isDashboardRoute) return;
+    const elapsed = Date.now() - lastReportAtRef.current;
+    if (!reportInFlightRef.current && elapsed >= 300) {
+      fetchShiftStats();
+      return;
+    }
+    if (wsCooldownRef.current) return;
+    wsCooldownRef.current = setTimeout(() => {
+      wsCooldownRef.current = null;
+      fetchShiftStats();
+    }, Math.max(50, 300 - elapsed));
   });
 
   // Break countdown timer in client memory
@@ -149,7 +185,7 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
     },
     {
       label: "Mirror Tablet Station",
-      href: `/s/${effectiveSlug}/station`,
+      href: effectiveSlug ? `/s/${effectiveSlug}/station` : "/staff",
       icon: Tv,
       active: pathname.includes("/station"),
     },
@@ -161,22 +197,24 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
     },
   ];
 
-  const quickTools = [
-    {
-      label: "Lounge TV Board",
-      href: `/s/${effectiveSlug}/tv`,
-      icon: Tv,
-      external: true,
-      color: "text-blue-400",
-    },
-    {
-      label: "Client Storefront",
-      href: `/s/${effectiveSlug}`,
-      icon: Globe,
-      external: true,
-      color: "text-purple-400",
-    },
-  ];
+  const quickTools = effectiveSlug
+    ? [
+        {
+          label: "Lounge TV Board",
+          href: `/s/${effectiveSlug}/tv`,
+          icon: Tv,
+          external: true,
+          color: "text-blue-400",
+        },
+        {
+          label: "Client Storefront",
+          href: `/s/${effectiveSlug}`,
+          icon: Globe,
+          external: true,
+          color: "text-purple-400",
+        },
+      ]
+    : [];
 
   // Common Sidebar Body Component used in both Desktop Sidebar and Mobile Drawer
   const renderSidebarContent = (isDrawer = false) => (
@@ -212,7 +250,7 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
         {/* 2. Assigned Branch Card */}
         <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">Assigned Branch</span>
-          <p className="text-xs font-bold text-white truncate">{salon?.name || "Ramesh Traditional Barber"}</p>
+          <p className="text-xs font-bold text-white truncate">{salon?.name || "Assigned Salon"}</p>
           <p className="text-[10px] text-slate-400">Station / Chair #1</p>
         </div>
 
@@ -438,7 +476,7 @@ function StaffLayoutContent({ children }: { children: React.ReactNode }) {
         </Link>
 
         <Link
-          href={`/s/${effectiveSlug}/station`}
+          href={effectiveSlug ? `/s/${effectiveSlug}/station` : "/staff"}
           className={`flex flex-col items-center justify-center py-1 px-3 rounded-xl min-h-[48px] min-w-[64px] transition-colors ${
             pathname.includes("/station")
               ? "text-amber-400 font-bold bg-amber-500/10"

@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import type { PaymentOrder } from "@/lib/api";
 import { formatCurrency } from "@/lib/utils";
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
@@ -28,6 +29,7 @@ import {
 } from "lucide-react";
 
 export default function ManualApprovalsPage() {
+  const { user } = useAuth();
   const [orders, setOrders] = useState<PaymentOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -70,9 +72,13 @@ export default function ManualApprovalsPage() {
   };
 
   const handleApprove = async (orderId: string) => {
+    if (!user?.id) {
+      showToast("error", "Authenticated administrator session required.");
+      return;
+    }
     setProcessingId(orderId);
     try {
-      const res = await api.admin.approvePayment(orderId, "admin_super");
+      const res = await api.admin.approvePayment(orderId, user.id);
       if (res.success) {
         setOrders((prev) => prev.filter((o) => o.id !== orderId));
         showToast("success", `Order ${orderId} approved successfully! Subscription is active.`);
@@ -92,10 +98,14 @@ export default function ManualApprovalsPage() {
       showToast("error", "Please provide a reason for rejecting this transaction");
       return;
     }
+    if (!user?.id) {
+      showToast("error", "Authenticated administrator session required.");
+      return;
+    }
     const orderId = rejectingOrder.id;
     setProcessingId(orderId);
     try {
-      const res = await api.admin.rejectPayment(orderId, rejectionReason.trim(), "admin_super");
+      const res = await api.admin.rejectPayment(orderId, rejectionReason.trim(), user.id);
       if (res.success) {
         setOrders((prev) => prev.filter((o) => o.id !== orderId));
         setRejectingOrder(null);

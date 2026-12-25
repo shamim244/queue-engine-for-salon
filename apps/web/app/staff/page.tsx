@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
 import type { Salon, Ticket, Stylist, Service } from "@/lib/api";
@@ -59,48 +59,100 @@ export default function StaffDashboardPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const effectiveSalonId = salon?.id || "salon-rural-01";
-  const effectiveSlug = salon?.slug || "ramesh-barber";
+  const effectiveSalonId = salon?.id || "";
+  const effectiveSlug = salon?.slug || "";
   const stylistId = staff?.id || (user as any)?.staffId || undefined;
+  const inFlightRef = useRef(false);
+  const lastFetchAtRef = useRef(0);
+  const wsCooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const catalogLoadedForRef = useRef<string | null>(null);
+
+  // Fetch static salon catalog (services & stylists) once per slug, never on WS events
+  useEffect(() => {
+    if (!effectiveSlug || catalogLoadedForRef.current === effectiveSlug) return;
+    catalogLoadedForRef.current = effectiveSlug;
+    let cancelled = false;
+    api.salons.get(effectiveSlug)
+      .then((salonRes) => {
+        if (cancelled) return;
+        if (salonRes.salon?.services) setServices(salonRes.salon.services);
+        if (salonRes.salon?.stylists) setStylists(salonRes.salon.stylists);
+      })
+      .catch((err) => {
+        console.error("Staff salon catalog fetch error:", err);
+        if (!cancelled) catalogLoadedForRef.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveSlug]);
 
   const fetchQueueData = useCallback(async () => {
+    if (!effectiveSalonId) {
+      setLoading(false);
+      return;
+    }
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    lastFetchAtRef.current = Date.now();
     try {
-      const [res, salonRes, reportRes] = await Promise.all([
+      const [res, reportRes] = await Promise.all([
         api.queue.getActive(effectiveSalonId),
-        api.salons.get(effectiveSlug),
         api.queue.getStaffReport(effectiveSalonId, stylistId).catch(() => null),
       ]);
 
       setActiveTickets(res.tickets || []);
-      if (salonRes.salon?.services) {
-        setServices(salonRes.salon.services);
-      }
-      if (salonRes.salon?.stylists) {
-        setStylists(salonRes.salon.stylists);
-      }
       if (reportRes && reportRes.success) {
-        setReport({
+        const nextReport = {
           totalServedToday: reportRes.totalServedToday || 0,
           totalRevenueToday: reportRes.totalRevenueToday || 0,
           avgActualMinutes: reportRes.avgActualMinutes || 20,
           servicesCountMap: reportRes.servicesCountMap || {},
           completedTickets: reportRes.completedTickets || [],
-        });
+        };
+        setReport(nextReport);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("eq:staff-report", {
+              detail: {
+                revenue: nextReport.totalRevenueToday,
+                served: nextReport.totalServedToday,
+              },
+            })
+          );
+        }
       }
     } catch (err) {
       console.error("Staff queue fetch error:", err);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [effectiveSalonId, effectiveSlug, stylistId]);
+  }, [effectiveSalonId, stylistId]);
 
   useEffect(() => {
     fetchQueueData();
+    return () => {
+      if (wsCooldownRef.current) {
+        clearTimeout(wsCooldownRef.current);
+        wsCooldownRef.current = null;
+      }
+    };
   }, [fetchQueueData]);
 
-  // Real-time WebSocket hook
-  useSalonSocket(effectiveSalonId, () => {
-    fetchQueueData();
+  // Real-time WebSocket hook (throttled so WS bursts don't spam parallel refetches)
+  useSalonSocket(effectiveSalonId || undefined, () => {
+    if (!effectiveSalonId) return;
+    const elapsed = Date.now() - lastFetchAtRef.current;
+    if (!inFlightRef.current && elapsed >= 300) {
+      fetchQueueData();
+      return;
+    }
+    if (wsCooldownRef.current) return;
+    wsCooldownRef.current = setTimeout(() => {
+      wsCooldownRef.current = null;
+      fetchQueueData();
+    }, Math.max(50, 300 - elapsed));
   });
 
   // Current client strictly seated in chair for this authenticated staff member
@@ -136,6 +188,7 @@ export default function StaffDashboardPage() {
 
   // Chair Cockpit Actions
   const handleCallNext = async () => {
+    if (!effectiveSalonId) return;
     setActionLoading(true);
     triggerHaptic("summon");
     try {

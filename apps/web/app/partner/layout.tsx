@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -46,12 +46,15 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const verifiedTokenRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (isPublicPage) return;
     let cancelled = false;
 
     const token = getStoredPartnerToken();
     if (!token) {
+      verifiedTokenRef.current = null;
       setPartner(null);
       setWallet(null);
       setNotifications([]);
@@ -60,11 +63,16 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
       return;
     }
 
+    // Fetch once per session token instead of re-fetching on every sub-route navigation
+    if (verifiedTokenRef.current === token) return;
+    verifiedTokenRef.current = token;
+
     const verifyAndLoad = async () => {
       try {
         const res = await partnerApi.getMe();
         if (cancelled) return;
         if (!res?.success || !res.partner) {
+          verifiedTokenRef.current = null;
           partnerApi.logout();
           setPartner(null);
           setWallet(null);
@@ -86,6 +94,7 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
         }
       } catch (err: any) {
         if (cancelled) return;
+        verifiedTokenRef.current = null;
         if (err?.status === 401 || err?.status === 403) {
           partnerApi.logout();
           setPartner(null);
@@ -104,7 +113,7 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
     return () => {
       cancelled = true;
     };
-  }, [pathname, isPublicPage, router]);
+  }, [isPublicPage, router]);
 
   // Close mobile drawer on route navigation
   useEffect(() => {

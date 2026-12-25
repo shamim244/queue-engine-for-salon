@@ -99,7 +99,10 @@ function CreateStaffContent() {
       }
       setLoading(true);
       try {
-        const salonRes = await api.salons.get(currentSlug);
+        const [salonRes, quotaRes] = await Promise.all([
+          api.salons.get(currentSlug),
+          api.salons.getQuota(authSalon?.slug === currentSlug && authSalon?.id ? authSalon.id : currentSlug).catch(() => null),
+        ]);
         if (salonRes.salon) {
           setSalon(salonRes.salon);
 
@@ -116,18 +119,13 @@ function CreateStaffContent() {
           }
         }
 
-        try {
-          const quotaRes = await api.salons.getQuota(currentSlug);
-          if (quotaRes?.success) {
-            setQuota({
-              allowed: quotaRes.allowed,
-              current: quotaRes.current,
-              max: quotaRes.max,
-              tier: quotaRes.tier,
-            });
-          }
-        } catch {
-          // non-fatal quota check
+        if (quotaRes?.success) {
+          setQuota({
+            allowed: quotaRes.allowed,
+            current: quotaRes.current,
+            max: quotaRes.max,
+            tier: quotaRes.tier,
+          });
         }
       } catch (err: any) {
         console.error("Failed to load salon:", err);

@@ -135,10 +135,14 @@ function AdminShell({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
+    if (user?.role !== "SUPER_ADMIN") return;
     loadPendingCount();
-    const interval = setInterval(loadPendingCount, 15000); // 15s refresh for live badge
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      loadPendingCount();
+    }, 15000); // 15s refresh for live badge when tab is visible
     return () => clearInterval(interval);
-  }, []);
+  }, [user?.role]);
 
   // Close mobile drawer on route change
   useEffect(() => {

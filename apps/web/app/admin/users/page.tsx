@@ -85,25 +85,35 @@ function AdminUsersContent() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
 
+  const fetchSalons = async () => {
+    try {
+      const salonsRes = await api.salons.getAll();
+      setSalons(salonsRes || []);
+    } catch (err: any) {
+      showToast("Failed to load salons: " + (err.message || "Unknown error"), "error");
+    }
+  };
+
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [usersRes, salonsRes] = await Promise.all([
-        api.admin.users.list({
-          role: roleFilter !== "ALL" ? roleFilter : undefined,
-          salonId: salonFilter !== "ALL" ? salonFilter : undefined,
-          search: searchQuery.trim() || undefined,
-        }),
-        api.salons.getAll(),
-      ]);
+      const usersRes = await api.admin.users.list({
+        role: roleFilter !== "ALL" ? roleFilter : undefined,
+        salonId: salonFilter !== "ALL" ? salonFilter : undefined,
+        search: searchQuery.trim() || undefined,
+      });
       setUsers(usersRes.users || []);
-      setSalons(salonsRes || []);
     } catch (err: any) {
       showToast("Failed to load users: " + (err.message || "Unknown error"), "error");
     } finally {
       setLoading(false);
     }
   };
+
+  // Load static salons directory once on mount
+  useEffect(() => {
+    fetchSalons();
+  }, []);
 
   useEffect(() => {
     fetchData();
@@ -486,7 +496,7 @@ function AdminUsersContent() {
                         {u.phone && (
                           <div className="flex items-center gap-1.5 text-slate-400">
                             <Phone className="h-3 w-3 text-slate-500 shrink-0" />
-                            <span>{u.phone}</span>
+                            <span>{maskPhone(u.phone)}</span>
                           </div>
                         )}
                         {!u.email && !u.phone && (

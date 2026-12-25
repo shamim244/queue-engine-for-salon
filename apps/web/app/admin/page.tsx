@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import type { Salon, Organization, AdminStats, AuditLog } from "@/lib/api";
@@ -44,7 +44,14 @@ export default function AdminOverviewPage() {
   const [tenantSearch, setTenantSearch] = useState("");
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
 
-  const fetchData = async () => {
+  const inFlightRef = useRef(false);
+  const lastFetchAtRef = useRef(0);
+  const wsCooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchData = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    lastFetchAtRef.current = Date.now();
     try {
       const [salonData, orgData, statsData, auditData] = await Promise.all([
         api.salons.getAll(),
@@ -59,28 +66,44 @@ export default function AdminOverviewPage() {
     } catch (err) {
       console.error("Failed to load admin overview:", err);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchData();
-  }, []);
+    return () => {
+      if (wsCooldownRef.current) {
+        clearTimeout(wsCooldownRef.current);
+        wsCooldownRef.current = null;
+      }
+    };
+  }, [fetchData]);
 
-  // Real-time synchronization for platform telemetry
+  // Real-time synchronization for platform telemetry (throttled for WS bursts)
   useSalonSocket("ADMIN", (event) => {
     console.log("[Admin Command Center] Received live event:", event.type);
-    fetchData();
+    const elapsed = Date.now() - lastFetchAtRef.current;
+    if (!inFlightRef.current && elapsed >= 300) {
+      fetchData();
+      return;
+    }
+    if (wsCooldownRef.current) return;
+    wsCooldownRef.current = setTimeout(() => {
+      wsCooldownRef.current = null;
+      fetchData();
+    }, Math.max(50, 300 - elapsed));
   });
 
 
   const totalStylists = salons.reduce((acc, s) => acc + (s.stylists?.length || 0), 0);
-  const starterPlanCount = salons.filter((s) => (s as any).tier !== "PRO" && (s as any).tier !== "ENTERPRISE" && s.organizationId !== "org-aura").length;
-  const proPlanCount = salons.filter((s) => (s as any).tier === "PRO" || s.organizationId === "org-aura").length;
+  const starterPlanCount = salons.filter((s) => (s as any).tier !== "PRO" && (s as any).tier !== "ENTERPRISE").length;
+  const proPlanCount = salons.filter((s) => (s as any).tier === "PRO").length;
 
   const getPlanBadge = (salon: Salon) => {
-    const tier = (salon as any).tier || (salon.organizationId === "org-aura" ? "PRO" : "STARTER");
+    const tier = (salon as any).tier || "STARTER";
     if (tier === "ENTERPRISE") {
       return (
         <Badge variant="warning" className="text-[10px] font-bold uppercase tracking-wider">

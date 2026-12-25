@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, type PayoutRecord, type Salon } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -21,7 +21,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-export default function OwnerPayoutsPage() {
+function OwnerPayoutsContent() {
   const searchParams = useSearchParams();
   const { user, salon: authSalon, branches } = useAuth();
   const currentSlug = resolveAuthorizedOwnerSlug(
@@ -39,7 +39,7 @@ export default function OwnerPayoutsPage() {
     platformTotal: 0,
     payoutCount: 0,
   });
-  const [payoutVpa, setPayoutVpa] = useState<string>("salonpayments@icici");
+  const [payoutVpa, setPayoutVpa] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -192,5 +192,19 @@ export default function OwnerPayoutsPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function OwnerPayoutsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-amber-500" />
+        </div>
+      }
+    >
+      <OwnerPayoutsContent />
+    </Suspense>
   );
 }

@@ -104,8 +104,9 @@ function StaffSettingsContent() {
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [leaveSuccessMsg, setLeaveSuccessMsg] = useState("");
 
-  const staffId = staff?.id || user?.staffId || "stylist-01";
-  const userId = user?.id || "user-staff-01";
+  const staffId = staff?.id || user?.staffId || "";
+  const userId = user?.id || "";
+  const salonId = salon?.id || "";
   const displayName = staff?.name || user?.fullName || user?.username || "Staff Barber";
   const initials = displayName
     .split(" ")
@@ -130,7 +131,9 @@ function StaffSettingsContent() {
     if (salon?.services && salon.services.length > 0) {
       setCatalogServices(salon.services);
     } else if (salon?.id || salon?.slug) {
-      api.salons.get(salon?.id || salon?.slug || "ramesh-barber").then((data) => {
+      const target = salon.id || salon.slug;
+      if (!target) return;
+      api.salons.get(target).then((data) => {
         if (data?.salon?.services && data.salon.services.length > 0) {
           setCatalogServices(data.salon.services);
         }
@@ -162,11 +165,10 @@ function StaffSettingsContent() {
 
   // Load staff leaves
   const fetchMyLeaves = async () => {
-    const sId = salon?.id || "salon-rural-01";
-    if (!staffId || !sId) return;
+    if (!staffId || !salonId) return;
     try {
       setLoadingLeaves(true);
-      const res = await api.salons.getStaffLeaves(sId, { stylistId: staffId });
+      const res = await api.salons.getStaffLeaves(salonId, { stylistId: staffId });
       setMyLeaves(res.leaves || []);
     } catch {
       setMyLeaves([]);
@@ -177,12 +179,14 @@ function StaffSettingsContent() {
 
   useEffect(() => {
     fetchMyLeaves();
-  }, [staffId, salon?.id]);
+  }, [staffId, salonId]);
 
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const sId = salon?.id || "salon-rural-01";
-    if (!staffId || !sId) return;
+    if (!staffId || !salonId) {
+      showToast("Salon or staff profile is not loaded yet.", "error");
+      return;
+    }
     triggerHaptic("alert");
     setSubmittingLeave(true);
     try {
@@ -190,13 +194,13 @@ function StaffSettingsContent() {
       const isEmergencyToday = leaveDate <= today && (!leaveEndDate || leaveEndDate >= today);
 
       if (isEmergencyToday) {
-        await api.salons.handleStaffAbsence(sId, {
+        await api.salons.handleStaffAbsence(salonId, {
           stylistId: staffId,
           action: "UNIVERSAL_FAST_LINE",
           reason: leaveReason.trim() || "Emergency absence marked from Staff Panel",
         });
       } else {
-        await api.salons.createStaffLeave(sId, {
+        await api.salons.createStaffLeave(salonId, {
           stylistId: staffId,
           leaveDate,
           endDate: leaveEndDate || undefined,
@@ -241,8 +245,10 @@ function StaffSettingsContent() {
   };
 
   const handleSaveAllDurations = async () => {
-    const effectiveSalonId = salon?.id || "salon-rural-01";
-    if (!staffId) return;
+    if (!staffId || !salonId) {
+      showToast("Salon or staff profile is not loaded yet.", "error");
+      return;
+    }
     setSavingDurations(true);
     triggerHaptic("tap");
     try {
@@ -256,7 +262,7 @@ function StaffSettingsContent() {
       });
 
       const payload = {
-        salonId: effectiveSalonId,
+        salonId,
         stylistId: staffId,
         overrides,
       };
@@ -284,6 +290,7 @@ function StaffSettingsContent() {
   };
 
   const handleUpdatePace = async (newVal: number) => {
+    if (!staffId) return;
     setPaceMinutes(newVal);
     setSavingPace(true);
     setPaceSuccessMsg(false);
@@ -305,6 +312,7 @@ function StaffSettingsContent() {
   };
 
   const handleToggleShift = async (status: "ACTIVE" | "BREAK" | "OFF") => {
+    if (!staffId) return;
     triggerHaptic("tap");
     setShiftStatus(status);
     try {
@@ -326,6 +334,10 @@ function StaffSettingsContent() {
 
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userId) {
+      showToast("User session is not loaded yet.", "error");
+      return;
+    }
     if (!/^\d{4}$/.test(newPin)) {
       showToast("PIN must be exactly 4 numeric digits (e.g. 1234)", "error");
       return;
@@ -350,6 +362,10 @@ function StaffSettingsContent() {
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userId) {
+      showToast("User session is not loaded yet.", "error");
+      return;
+    }
     if (newPassword.length < 6) {
       showToast("Password must be at least 6 characters", "error");
       return;
@@ -558,7 +574,7 @@ function StaffSettingsContent() {
                     Username: <span className="text-slate-200 font-mono">@{user?.username || "staff"}</span>
                   </p>
                   <p className="text-xs text-slate-400">
-                    Assigned Salon: <strong className="text-slate-200">{salon?.name || "Ramesh Traditional Barber"}</strong>
+                    Assigned Salon: <strong className="text-slate-200">{salon?.name || "Assigned Salon"}</strong>
                   </p>
                 </div>
               </div>

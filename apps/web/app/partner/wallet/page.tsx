@@ -38,7 +38,10 @@ export default function PartnerWalletPage() {
 
   const loadData = async () => {
     try {
-      const meRes = await partnerApi.getMe();
+      const [meRes, ledgerRes] = await Promise.all([
+        partnerApi.getMe(),
+        partnerApi.getLedger(),
+      ]);
       if (meRes.success) {
         setPartner(meRes.partner);
         // Default to whichever method is saved
@@ -48,7 +51,6 @@ export default function PartnerWalletPage() {
           setPayoutMethod("BANK_TRANSFER");
         }
       }
-      const ledgerRes = await partnerApi.getLedger();
       if (ledgerRes.success) {
         setWallet(ledgerRes.wallet);
         setLedger(ledgerRes.ledger);

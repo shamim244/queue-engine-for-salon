@@ -40,13 +40,15 @@ export default function PartnerDashboard() {
   useEffect(() => {
     async function loadData() {
       try {
-        const res = await partnerApi.getMe();
+        const [res, salonsRes] = await Promise.all([
+          partnerApi.getMe(),
+          partnerApi.getSalons(),
+        ]);
         if (res.success) {
           setPartner(res.partner);
           setWallet(res.wallet);
           setStats(res.stats);
         }
-        const salonsRes = await partnerApi.getSalons();
         if (salonsRes.success) {
           setRecentSalons(salonsRes.salons.slice(0, 5));
         }

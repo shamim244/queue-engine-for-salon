@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
@@ -81,10 +81,16 @@ function StaffAnalyticsContent() {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const effectiveSalonId = salon?.id || "salon-rural-01";
+  const effectiveSalonId = salon?.id || "";
   const stylistId = staff?.id || (user as any)?.staffId;
+  const requestIdRef = useRef(0);
 
   const fetchAnalytics = useCallback(async (selectedTimeframe: Timeframe, dateParam?: string) => {
+    if (!effectiveSalonId) {
+      setLoading(false);
+      return;
+    }
+    const reqId = ++requestIdRef.current;
     setLoading(true);
     try {
       const isDateMode = selectedTimeframe === "date";
@@ -95,6 +101,7 @@ function StaffAnalyticsContent() {
         isDateMode ? "day" : selectedTimeframe,
         targetDate ? { date: targetDate } : undefined
       );
+      if (reqId !== requestIdRef.current) return;
       if (rep && rep.success) {
         setData({
           timeframe: selectedTimeframe,
@@ -110,9 +117,13 @@ function StaffAnalyticsContent() {
         });
       }
     } catch (err) {
-      console.error("Failed to load staff analytics:", err);
+      if (reqId === requestIdRef.current) {
+        console.error("Failed to load staff analytics:", err);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [effectiveSalonId, stylistId, selectedDate]);
 
@@ -127,11 +138,6 @@ function StaffAnalyticsContent() {
   const handleSelectTimeframe = (tf: Timeframe) => {
     triggerHaptic("tap");
     setTimeframe(tf);
-    if (tf === "date") {
-      fetchAnalytics("date", selectedDate);
-    } else {
-      fetchAnalytics(tf);
-    }
   };
 
   const handlePrevDay = () => {
@@ -140,7 +146,6 @@ function StaffAnalyticsContent() {
     const prev = new Date(y, m - 1, d - 1);
     const prevStr = getLocalDateString(prev);
     setSelectedDate(prevStr);
-    fetchAnalytics("date", prevStr);
   };
 
   const handleNextDay = () => {
@@ -150,7 +155,6 @@ function StaffAnalyticsContent() {
     const nextStr = getLocalDateString(next);
     if (nextStr <= todayStr) {
       setSelectedDate(nextStr);
-      fetchAnalytics("date", nextStr);
     }
   };
 
@@ -289,9 +293,7 @@ function StaffAnalyticsContent() {
               onChange={(e) => {
                 if (e.target.value) {
                   triggerHaptic("tap");
-                  const newDate = e.target.value;
-                  setSelectedDate(newDate);
-                  fetchAnalytics("date", newDate);
+                  setSelectedDate(e.target.value);
                 }
               }}
               className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs font-mono font-medium focus:outline-none focus:border-amber-400 transition-colors cursor-pointer"
@@ -314,7 +316,6 @@ function StaffAnalyticsContent() {
                 onClick={() => {
                   triggerHaptic("tap");
                   setSelectedDate(todayStr);
-                  fetchAnalytics("date", todayStr);
                 }}
                 className="px-2.5 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 text-xs font-bold transition-colors active:scale-95"
               >

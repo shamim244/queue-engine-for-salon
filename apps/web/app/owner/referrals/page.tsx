@@ -65,17 +65,17 @@ function OwnerReferralsContent() {
     setLoadingData(true);
     try {
       const [balRes, statsRes, passRes, codeRes] = await Promise.all([
-        api.wallets.getBalance("OWNER", orgId).catch(() => null),
-        api.referrals.getStats({ referrerOrgId: orgId }).catch(() => null),
-        api.wallets.getPassbook("OWNER", orgId, undefined, 30).catch(() => null),
-        api.referrals.getCode({ orgId, slug: orgSlug }).catch(() => null),
+        orgId ? api.wallets.getBalance("OWNER", orgId).catch(() => null) : Promise.resolve(null),
+        orgId ? api.referrals.getStats({ referrerOrgId: orgId }).catch(() => null) : Promise.resolve(null),
+        orgId ? api.wallets.getPassbook("OWNER", orgId, undefined, 30).catch(() => null) : Promise.resolve(null),
+        api.referrals.getCode({ orgId: orgId || undefined, slug: orgSlug || undefined }).catch(() => null),
       ]);
 
       if (balRes?.success) setWalletBalance(balRes.balance);
       if (statsRes?.success) setReferralStats(statsRes);
       if (passRes?.success) setPassbook(passRes.transactions);
       if (codeRes?.success) setReferralCode(codeRes.code);
-      else setReferralCode(`REF_${orgSlug.toUpperCase().slice(0, 8)}`);
+      else if (orgSlug) setReferralCode(`REF_${orgSlug.toUpperCase().slice(0, 8)}`);
     } catch (err) {
       console.warn("Error loading referral / wallet data:", err);
     } finally {

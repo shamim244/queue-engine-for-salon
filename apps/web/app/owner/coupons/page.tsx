@@ -49,7 +49,9 @@ function OwnerCouponsContent() {
     branches
   );
 
-  const [salon, setSalon] = useState<any>(authSalon || null);
+  const [salon, setSalon] = useState<any>(() =>
+    authSalon && currentSlug && authSalon.slug === currentSlug ? authSalon : null
+  );
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -123,12 +125,10 @@ function OwnerCouponsContent() {
   };
 
   useEffect(() => {
-    if (salon?.id) {
+    if (salon?.id && (!currentSlug || salon.slug === currentSlug)) {
       loadCoupons(salon.id);
-    } else {
-      loadCoupons();
     }
-  }, [salon?.id]);
+  }, [salon?.id, salon?.slug, currentSlug]);
 
   const handleCopyCode = (code: string) => {
     navigator.clipboard.writeText(code);

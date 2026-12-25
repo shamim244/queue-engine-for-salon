@@ -119,13 +119,14 @@ function EditStaffContent() {
     setServerError(null);
 
     try {
-      // 1. Fetch salon details
-      const salonRes = await api.salons.get(currentSlug);
+      // 1. Fetch salon details and staff member in parallel
+      const [salonRes, memberRes] = await Promise.all([
+        api.salons.get(currentSlug),
+        api.auth.getStaffMember(userId),
+      ]);
       const loadedSalon = salonRes.salon;
       setSalon(loadedSalon);
 
-      // 2. Fetch staff member
-      const memberRes = await api.auth.getStaffMember(userId);
       if (memberRes && memberRes.user) {
         const u = memberRes.user;
         setUser(u);
@@ -137,7 +138,7 @@ function EditStaffContent() {
         setPhone(parsed.national);
         setCountryCode(parsed.code);
 
-        // 3. Match Stylist chair & speed
+        // 2. Match Stylist chair & speed
         if (loadedSalon?.stylists) {
           setAllStylists(loadedSalon.stylists);
           const matched = loadedSalon.stylists.find((s) => s.id === u.staffId);
@@ -147,33 +148,31 @@ function EditStaffContent() {
           }
         }
 
-        // 4. Check active leaves
+        // 3. Fetch active leaves & stranded tickets in parallel
         if (loadedSalon?.id) {
+          if (u.staffId) setCheckingStranded(true);
           try {
-            const leavesRes = await api.salons.getStaffLeaves(loadedSalon.id);
-            const todayStr = new Date().toISOString().slice(0, 10);
-            const onLeave = (leavesRes.leaves || []).some(
-              (l: any) =>
-                (l.stylistId === u.staffId || l.stylist_id === u.staffId) &&
-                l.leaveDate?.slice(0, 10) === todayStr &&
-                l.status === "APPROVED"
-            );
-            setIsCurrentlyOnLeave(onLeave);
-          } catch {
-            // non-fatal
-          }
-        }
-
-        // 5. Check stranded tickets if stylistId present
-        if (loadedSalon?.id && u.staffId) {
-          setCheckingStranded(true);
-          try {
-            const ticketRes = await api.salons.getStylistStrandedTickets(loadedSalon.id, u.staffId);
-            setStrandedTickets(ticketRes.tickets || []);
-          } catch {
-            setStrandedTickets([]);
+            const [leavesRes, ticketRes] = await Promise.all([
+              api.salons.getStaffLeaves(loadedSalon.id).catch(() => null),
+              u.staffId
+                ? api.salons.getStylistStrandedTickets(loadedSalon.id, u.staffId).catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            if (leavesRes) {
+              const todayStr = new Date().toISOString().slice(0, 10);
+              const onLeave = (leavesRes.leaves || []).some(
+                (l: any) =>
+                  (l.stylistId === u.staffId || l.stylist_id === u.staffId) &&
+                  l.leaveDate?.slice(0, 10) === todayStr &&
+                  l.status === "APPROVED"
+              );
+              setIsCurrentlyOnLeave(onLeave);
+            }
+            if (u.staffId) {
+              setStrandedTickets(ticketRes?.tickets || []);
+            }
           } finally {
-            setCheckingStranded(false);
+            if (u.staffId) setCheckingStranded(false);
           }
         }
       } else {

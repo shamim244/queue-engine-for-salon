@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import {
   useReactTable,
@@ -70,22 +70,22 @@ export default function AdminTenantsPage() {
     fetchSalons();
   }, []);
 
-  const handleOpenInspect = (salon: Salon) => {
+  const handleOpenInspect = useCallback((salon: Salon) => {
     setSelectedSalon(salon);
     setIsInspectModalOpen(true);
-  };
+  }, []);
 
   // Filter salons by SaaS subscription plan
   const filteredData = useMemo(() => {
     if (planFilter === "ALL") return salons;
     return salons.filter((s) => {
-      const tier = (s as any).tier || (s.organizationId === "org-aura" ? "PRO" : "STARTER");
+      const tier = (s as any).tier || "STARTER";
       if (planFilter === "STARTER") return tier === "STARTER";
       return tier === planFilter;
     });
   }, [salons, planFilter]);
 
-  const columns = useMemo(() => getTenantTableColumns(handleOpenInspect), [salons]);
+  const columns = useMemo(() => getTenantTableColumns(handleOpenInspect), [handleOpenInspect]);
 
   const table = useReactTable({
     data: filteredData,

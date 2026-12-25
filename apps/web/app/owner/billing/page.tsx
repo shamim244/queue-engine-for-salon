@@ -108,39 +108,43 @@ function OwnerBillingContent() {
           setCurrentSalonId(salonRes.salon.id);
         }
 
-        // Check for active Partner Referral Discount
-        try {
-          let cookieCode: string | undefined;
-          if (typeof document !== "undefined") {
-            const match = document.cookie.match(/(?:^|;\s*)partner_ref=([^;]+)/);
-            if (match) cookieCode = decodeURIComponent(match[1]).trim().toUpperCase();
-          }
-          const autoRefRes = await api.coupons.getAutoReferral({
+        let cookieCode: string | undefined;
+        if (typeof document !== "undefined") {
+          const match = document.cookie.match(/(?:^|;\s*)partner_ref=([^;]+)/);
+          if (match) cookieCode = decodeURIComponent(match[1]).trim().toUpperCase();
+        }
+
+        const orgId = salonRes.salon?.organizationId;
+        const autoRefPromise = api.coupons
+          .getAutoReferral({
             salonId: salonRes.salon?.id || undefined,
-            organizationId: salonRes.salon?.organizationId || undefined,
+            organizationId: orgId || undefined,
             cookieCode,
+          })
+          .catch((e) => {
+            console.warn("Could not check partner referral discount:", e);
+            return null;
           });
-          if (autoRefRes.success && autoRefRes.hasReferralDiscount && autoRefRes.partnerCode) {
+
+        if (orgId) {
+          const [autoRefRes, orgRes, subRes, ordersRes] = await Promise.all([
+            autoRefPromise,
+            api.salons.getOrganization(orgId),
+            api.payments
+              .getSubscription(orgId)
+              .catch(() => ({ success: false, subscription: null })),
+            api.payments
+              .getOrders({ organizationId: orgId, limit: 10 })
+              .catch(() => ({ success: false, orders: [] })),
+          ]);
+
+          if (autoRefRes?.success && autoRefRes.hasReferralDiscount && autoRefRes.partnerCode) {
             setPartnerReferral({
               code: autoRefRes.partnerCode,
               partnerName: autoRefRes.partnerName || "Partner",
               discountPercent: autoRefRes.discountPercent || 10,
             });
           }
-        } catch (e) {
-          console.warn("Could not check partner referral discount:", e);
-        }
-
-        if (salonRes.salon?.organizationId) {
-          const [orgRes, subRes, ordersRes] = await Promise.all([
-            api.salons.getOrganization(salonRes.salon.organizationId),
-            api.payments
-              .getSubscription(salonRes.salon.organizationId)
-              .catch(() => ({ success: false, subscription: null })),
-            api.payments
-              .getOrders({ organizationId: salonRes.salon.organizationId, limit: 10 })
-              .catch(() => ({ success: false, orders: [] })),
-          ]);
           if (orgRes.organization) {
             setOrg(orgRes.organization);
           }
@@ -158,17 +162,15 @@ function OwnerBillingContent() {
             }
           }
         } else {
-          // Default demo organization
-          setOrg({
-            id: "org-demo",
-            name: "Ramesh Traditional Grooming",
-            slug: "ramesh-grooming",
-            tier: "STARTER",
-            planId: "plan-starter-01",
-            maxBranches: 1,
-            maxStylistsPerBranch: 1,
-            branchCount: 1,
-          });
+          const autoRefRes = await autoRefPromise;
+          if (autoRefRes?.success && autoRefRes.hasReferralDiscount && autoRefRes.partnerCode) {
+            setPartnerReferral({
+              code: autoRefRes.partnerCode,
+              partnerName: autoRefRes.partnerName || "Partner",
+              discountPercent: autoRefRes.discountPercent || 10,
+            });
+          }
+          setOrg(null);
         }
       } catch (e) {
         console.error("Failed to load billing:", e);
@@ -185,6 +187,10 @@ function OwnerBillingContent() {
   };
 
   const handleSelectPlan = (plan: SubscriptionPlan) => {
+    if (!org?.id) {
+      showToast("Organization billing profile is unavailable. Please contact support.");
+      return;
+    }
     const cyclePrice = getCyclePrice(plan, selectedCycle);
     setCheckoutData({
       plan,
@@ -261,6 +267,19 @@ function OwnerBillingContent() {
         </div>
       )}
 
+      {/* Missing Organization Billing State */}
+      {!loading && !org && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-700 text-slate-200 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-bold text-sm text-white">Billing Organization Not Linked</p>
+            <p className="text-xs text-slate-400">
+              No organization billing profile was found for this salon. Plan changes and checkout are disabled until an organization is linked.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Active Subscription Summary */}
       <Card className="border-indigo-500/40 bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/20 shadow-xl">
         <CardHeader>
@@ -279,11 +298,11 @@ function OwnerBillingContent() {
                     ? "Free Testing Tier"
                     : currentPlan
                     ? currentPlan.name
-                    : org?.tier || "STARTER"}
+                    : org?.tier || "UNLINKED"}
                 </Badge>
               </div>
               <CardDescription className="mt-1 text-slate-400">
-                Organization: <strong className="text-white">{org?.name || "Ramesh Traditional Grooming"}</strong>
+                Organization: <strong className="text-white">{org?.name || "Not linked"}</strong>
               </CardDescription>
             </div>
 
@@ -572,7 +591,7 @@ function OwnerBillingContent() {
                       ? "bg-slate-900 border border-slate-800 text-slate-500 cursor-not-allowed"
                       : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20"
                   }`}
-                  disabled={isCurrent || !isCycleEnabled || selectingPlanId === p.id}
+                  disabled={!org?.id || isCurrent || !isCycleEnabled || selectingPlanId === p.id}
                   onClick={() => handleSelectPlan(p)}
                 >
                   {isCurrent ? (
@@ -602,14 +621,14 @@ function OwnerBillingContent() {
       </div>
 
       {/* Universal Pluggable Payment Checkout Modal */}
-      {checkoutData && (
+      {checkoutData && org?.id && (
         <UniversalPaymentModal
           isOpen={!!checkoutData}
           onClose={() => setCheckoutData(null)}
           plan={checkoutData.plan}
           cycle={checkoutData.cycle}
           amount={checkoutData.amount}
-          organizationId={org?.id || "org-demo"}
+          organizationId={org.id}
           salonId={currentSalonId || undefined}
           initialCouponCode={partnerReferral?.code}
           onSuccess={(sub) => {

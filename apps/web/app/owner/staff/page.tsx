@@ -93,48 +93,42 @@ function OwnerStaffContent() {
         setSelectedSalon(salonRes.salon);
         setStylists(salonRes.salon.stylists || []);
 
-        const staffRes = await api.auth.listStaff(salonRes.salon.id);
+        let cookieCode: string | undefined;
+        if (typeof document !== "undefined") {
+          const match = document.cookie.match(/(?:^|;\s*)partner_ref=([^;]+)/);
+          if (match) cookieCode = decodeURIComponent(match[1]).trim().toUpperCase();
+        }
+
+        const [staffRes, leavesRes, quotaRes, autoRef] = await Promise.all([
+          api.auth.listStaff(salonRes.salon.id),
+          api.salons.getStaffLeaves(salonRes.salon.id).catch(() => ({ leaves: [] })),
+          api.salons.getQuota(salonRes.salon.id || currentSlug).catch((e) => {
+            console.warn("Could not fetch salon station quota:", e);
+            return null;
+          }),
+          api.coupons
+            .getAutoReferral({
+              salonId: salonRes.salon.id,
+              organizationId: salonRes.salon.organizationId || undefined,
+              cookieCode,
+            })
+            .catch(() => null),
+        ]);
+
         setStaffUsers(staffRes.staffUsers || []);
+        setLeaves(leavesRes.leaves || []);
 
-        try {
-          const leavesRes = await api.salons.getStaffLeaves(salonRes.salon.id);
-          setLeaves(leavesRes.leaves || []);
-        } catch {
-          setLeaves([]);
-        }
-
-        // Quota telemetry
-        try {
-          const quotaRes = await api.salons.getQuota(salonRes.salon.id || currentSlug);
-          if (quotaRes && quotaRes.success) {
-            setQuota({
-              allowed: quotaRes.allowed,
-              current: quotaRes.current,
-              max: quotaRes.max,
-              tier: quotaRes.tier,
-            });
-          }
-        } catch (e) {
-          console.warn("Could not fetch salon station quota:", e);
-        }
-
-        // Check active Partner Referral Discount
-        try {
-          let cookieCode: string | undefined;
-          if (typeof document !== "undefined") {
-            const match = document.cookie.match(/(?:^|;\s*)partner_ref=([^;]+)/);
-            if (match) cookieCode = decodeURIComponent(match[1]).trim().toUpperCase();
-          }
-          const autoRef = await api.coupons.getAutoReferral({
-            salonId: salonRes.salon.id,
-            organizationId: salonRes.salon.organizationId || undefined,
-            cookieCode,
+        if (quotaRes && quotaRes.success) {
+          setQuota({
+            allowed: quotaRes.allowed,
+            current: quotaRes.current,
+            max: quotaRes.max,
+            tier: quotaRes.tier,
           });
-          if (autoRef && autoRef.success && autoRef.hasReferralDiscount) {
-            setHasPartnerDiscount(true);
-          }
-        } catch {
-          // ignore
+        }
+
+        if (autoRef && autoRef.success && autoRef.hasReferralDiscount) {
+          setHasPartnerDiscount(true);
         }
       }
     } catch (err: any) {

@@ -37,7 +37,7 @@ function OwnerLinksAndPosterContent() {
     searchParams.get("salon"),
     branches
   );
-  const [origin, setOrigin] = useState("http://localhost:3000");
+  const [origin, setOrigin] = useState("");
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>("");
   const [includeUpi, setIncludeUpi] = useState<boolean>(Boolean(salon?.upiPaymentId));
@@ -48,12 +48,13 @@ function OwnerLinksAndPosterContent() {
     }
   }, []);
 
-  const doorQrUrl = `${origin}/s/${currentSlug}`;
-  const lobbyTvUrl = `${origin}/s/${currentSlug}/tv`;
-  const chairStationUrl = `${origin}/s/${currentSlug}/station`;
+  const doorQrUrl = origin && currentSlug ? `${origin}/s/${currentSlug}` : currentSlug ? `/s/${currentSlug}` : "";
+  const lobbyTvUrl = origin && currentSlug ? `${origin}/s/${currentSlug}/tv` : currentSlug ? `/s/${currentSlug}/tv` : "";
+  const chairStationUrl = origin && currentSlug ? `${origin}/s/${currentSlug}/station` : currentSlug ? `/s/${currentSlug}/station` : "";
 
   // Offline-capable client-side QR generation
   useEffect(() => {
+    if (!origin || !currentSlug) return;
     QRCode.toDataURL(doorQrUrl, {
       width: 400,
       margin: 2,
@@ -79,7 +80,7 @@ function OwnerLinksAndPosterContent() {
         .then((url) => setUpiQrDataUrl(url))
         .catch((err) => console.error("UPI QR error:", err));
     }
-  }, [doorQrUrl, salon?.upiPaymentId, salon?.name]);
+  }, [origin, currentSlug, doorQrUrl, salon?.upiPaymentId, salon?.name]);
 
   const copyToClipboard = (url: string, key: string) => {
     navigator.clipboard.writeText(url);
@@ -232,7 +233,7 @@ function OwnerLinksAndPosterContent() {
             <Scissors className="h-7 w-7 text-amber-400" />
           </div>
           <h2 className="text-3xl sm:text-4xl font-black tracking-tight uppercase text-slate-950">
-            {salon?.name || "Royal Barbers"}
+            {salon?.name || "Salon Queue"}
           </h2>
           <p className="text-xs uppercase tracking-widest font-extrabold text-slate-600">
             डिजिटल टोकन • लाइव डिजिटल कतार / Live Digital Queue
@@ -319,7 +320,7 @@ function OwnerLinksAndPosterContent() {
 
         {/* Footer info */}
         <div className="pt-3 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500 font-medium">
-          <span>हेल्पलाइन / Phone: {salon?.phone || "+91 98765 43210"}</span>
+          <span>{salon?.phone ? `हेल्पलाइन / Phone: ${salon.phone}` : ""}</span>
           <span className="font-bold text-slate-700">Engine Que System</span>
         </div>
       </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, Suspense } from "react";
+import React, { useEffect, useState, useRef, Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
@@ -97,36 +97,77 @@ function OwnerShell({ children }: { children: React.ReactNode }) {
     };
   }, [isMobileMenuOpen]);
 
-  // Fetch available salons ONLY for SUPER_ADMIN; non-admins stay strictly within their own salon/branches
+  const salonRef = useRef(salon);
+  const branchesRef = useRef(branches);
+  const setSelectedSalonRef = useRef(setSelectedSalon);
+  const adminSalonsFetchedForRef = useRef<string | null>(null);
+  salonRef.current = salon;
+  branchesRef.current = branches;
+  setSelectedSalonRef.current = setSelectedSalon;
+
+  // Fetch available salons ONLY for SUPER_ADMIN, once per admin session/role change
   useEffect(() => {
     if (!user) return;
+    if (!isSuperAdmin) {
+      adminSalonsFetchedForRef.current = null;
+      setSalonsList([]);
+      return;
+    }
+    const sessionKey = `${user.id}:${user.role}`;
+    if (adminSalonsFetchedForRef.current === sessionKey) return;
+    adminSalonsFetchedForRef.current = sessionKey;
+
+    let cancelled = false;
+    api.salons.getAll().then((data) => {
+      if (cancelled) return;
+      const list = data || [];
+      setSalonsList(list);
+      const currentSalon = salonRef.current;
+      if (requestedSlug && (!currentSalon || currentSalon.slug !== requestedSlug)) {
+        const found = list.find((s) => s.slug === requestedSlug || s.id === requestedSlug);
+        if (found) setSelectedSalonRef.current(found);
+      } else if (!currentSalon && list.length > 0) {
+        setSelectedSalonRef.current(list[0]);
+      }
+    }).catch(() => {
+      adminSalonsFetchedForRef.current = null;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isSuperAdmin, user?.id, user?.role]);
+
+  // Sync selected branch on ?salon= changes using already-loaded lists (never re-triggers getAll)
+  useEffect(() => {
+    if (!user) return;
+    const currentSalon = salonRef.current;
     if (isSuperAdmin) {
-      api.salons.getAll().then((data) => {
-        const list = data || [];
-        setSalonsList(list);
-        if (requestedSlug && (!salon || salon.slug !== requestedSlug)) {
-          const found = list.find((s) => s.slug === requestedSlug || s.id === requestedSlug);
-          if (found) setSelectedSalon(found);
-        } else if (!salon && list.length > 0) {
-          setSelectedSalon(list[0]);
+      if (requestedSlug && salonsList.length > 0 && currentSalon?.slug !== requestedSlug) {
+        const found = salonsList.find((s) => s.slug === requestedSlug || s.id === requestedSlug);
+        if (found && found.id !== currentSalon?.id) {
+          setSelectedSalonRef.current(found);
         }
-      });
+      }
       return;
     }
 
-    setSalonsList([]);
-    const ownBranches = branches.length > 0 ? branches : salon ? [salon] : [];
+    const ownBranches = branchesRef.current.length > 0
+      ? branchesRef.current
+      : currentSalon
+      ? [currentSalon]
+      : [];
     if (requestedSlug) {
       const matched = ownBranches.find(
         (b) => b.slug === requestedSlug || b.id === requestedSlug
       );
-      if (matched && (!salon || salon.id !== matched.id)) {
-        setSelectedSalon(matched);
+      if (matched && matched.id !== currentSalon?.id) {
+        setSelectedSalonRef.current(matched);
       }
-    } else if (!salon && ownBranches.length > 0) {
-      setSelectedSalon(ownBranches[0]);
+    } else if (!currentSalon && ownBranches.length > 0) {
+      setSelectedSalonRef.current(ownBranches[0]);
     }
-  }, [isSuperAdmin, user, requestedSlug, salon, branches, setSelectedSalon]);
+  }, [isSuperAdmin, user?.id, requestedSlug, salonsList]);
 
   // Immediately replace tampered ?salon= URLs for non-admin users with their canonical authorized slug
   useEffect(() => {

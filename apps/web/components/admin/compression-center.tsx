@@ -7,7 +7,6 @@ import {
   updateCompressionSettings,
   runCompressionBenchmark,
   request,
-  getApiBaseUrl,
 } from "@/lib/api";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -148,29 +147,7 @@ export function CompressionCenter() {
         if (res.benchmark) setBenchmark(res.benchmark);
       }
     } catch (err: any) {
-      console.warn("Primary compression status fetch failed, trying direct fallback:", err);
-      try {
-        const headers: Record<string, string> = {};
-        if (typeof window !== "undefined") {
-          const token = localStorage.getItem("engine_token");
-          if (token) headers["Authorization"] = `Bearer ${token}`;
-        }
-        const raw = await fetch(`${getApiBaseUrl()}/api/admin/compression`, {
-          credentials: "include",
-          headers,
-        });
-        if (raw.ok) {
-          const res = await raw.json();
-          if (res && res.success) {
-            setCapabilities(res.capabilities || defaultCapabilities);
-            if (res.settings) setSettings(res.settings);
-            if (res.benchmark) setBenchmark(res.benchmark);
-            return;
-          }
-        }
-      } catch (fallbackErr: any) {
-        console.error("Direct fetch fallback also failed:", fallbackErr);
-      }
+      console.error("Failed to load compression status:", err);
       setErrorMessage("Failed to load compression status: " + (err.message || String(err)));
     } finally {
       setLoading(false);
