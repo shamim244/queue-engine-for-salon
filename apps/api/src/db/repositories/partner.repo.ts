@@ -190,8 +190,57 @@ export interface ReferralDiscountQuote {
 }
 
 const processedMilestoneTickets = new Set<string>();
+const MAX_PROCESSED_MILESTONE_TICKETS = 5000;
 
 const partnerPayoutLocks = new Map<string, Promise<any>>();
+
+export function computePartnerWalletBalance(
+  ledger: PartnerWalletLedgerEntry[],
+  payouts: PartnerPayoutRequest[]
+): PartnerWalletBalance {
+  let pendingLockedBalance = 0;
+  let availableCredits = 0;
+  let lifetimeEarnings = 0;
+
+  for (const entry of ledger) {
+    if (entry.balanceType === 'PENDING_LOCK') {
+      pendingLockedBalance += entry.commissionAmount;
+    } else if (entry.balanceType === 'AVAILABLE') {
+      if (entry.transactionType !== 'WITHDRAWAL_DEBIT') {
+        availableCredits += entry.commissionAmount;
+      }
+    }
+
+    if (
+      entry.transactionType === 'COMMISSION_CREDIT' ||
+      entry.transactionType === 'BOUNTY_CREDIT' ||
+      (entry.transactionType === 'ADJUSTMENT' && entry.commissionAmount > 0)
+    ) {
+      lifetimeEarnings += entry.commissionAmount;
+    }
+  }
+
+  let activeWithdrawals = 0;
+  let totalWithdrawn = 0;
+
+  for (const payout of payouts) {
+    if (payout.status === 'REQUESTED' || payout.status === 'APPROVED') {
+      activeWithdrawals += payout.amount;
+    } else if (payout.status === 'PAID') {
+      activeWithdrawals += payout.amount;
+      totalWithdrawn += payout.amount;
+    }
+  }
+
+  const availableBalance = Math.max(0, Number((availableCredits - activeWithdrawals).toFixed(2)));
+
+  return {
+    availableBalance,
+    pendingLockedBalance: Number(pendingLockedBalance.toFixed(2)),
+    totalWithdrawn: Number(totalWithdrawn.toFixed(2)),
+    lifetimeEarnings: Number(lifetimeEarnings.toFixed(2)),
+  };
+}
 
 export const partnerRepo = {
   async resetForTesting(): Promise<void> {
@@ -887,6 +936,10 @@ export const partnerRepo = {
       if (processedMilestoneTickets.has(ticketId)) {
         return; // Idempotent: ticket already counted towards milestone
       }
+      if (processedMilestoneTickets.size >= MAX_PROCESSED_MILESTONE_TICKETS) {
+        const oldest = processedMilestoneTickets.values().next().value;
+        if (oldest !== undefined) processedMilestoneTickets.delete(oldest);
+      }
       processedMilestoneTickets.add(ticketId);
     }
 
@@ -1006,48 +1059,44 @@ export const partnerRepo = {
       .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
   },
 
+  async getAllAttributions(): Promise<PartnerSalonAttribution[]> {
+    if (isMySqlConnected) {
+      try {
+        const db = getDb();
+        const [rows] = await db.query<any[]>(
+          'SELECT * FROM partner_salon_attributions ORDER BY created_at DESC'
+        );
+        return rows.map(mapRowToAttribution);
+      } catch (err) {
+        console.error('MySQL getAllAttributions error:', err);
+      }
+    }
+    return Array.from(memoryStore.partnerAttributions.values())
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  },
+
+  async getAllLedgerEntries(): Promise<PartnerWalletLedgerEntry[]> {
+    if (isMySqlConnected) {
+      try {
+        const db = getDb();
+        const [rows] = await db.query<any[]>(
+          'SELECT * FROM partner_wallet_ledger ORDER BY created_at DESC'
+        );
+        return rows.map(mapRowToLedger);
+      } catch (err) {
+        console.error('MySQL getAllLedgerEntries error:', err);
+      }
+    }
+    return Array.from(memoryStore.partnerLedger.values())
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+  },
+
   async getWalletBalance(partnerId: string): Promise<PartnerWalletBalance> {
-    const ledger = await this.getLedgerByPartnerId(partnerId);
-    const payouts = await this.getPayoutRequests(partnerId);
-
-    let pendingLockedBalance = 0;
-    let availableCredits = 0;
-    let lifetimeEarnings = 0;
-
-    for (const entry of ledger) {
-      if (entry.balanceType === 'PENDING_LOCK') {
-        pendingLockedBalance += entry.commissionAmount;
-      } else if (entry.balanceType === 'AVAILABLE') {
-        if (entry.transactionType !== 'WITHDRAWAL_DEBIT') {
-          availableCredits += entry.commissionAmount;
-        }
-      }
-
-      if (entry.transactionType === 'COMMISSION_CREDIT' || entry.transactionType === 'BOUNTY_CREDIT' || (entry.transactionType === 'ADJUSTMENT' && entry.commissionAmount > 0)) {
-        lifetimeEarnings += entry.commissionAmount;
-      }
-    }
-
-    let activeWithdrawals = 0;
-    let totalWithdrawn = 0;
-
-    for (const payout of payouts) {
-      if (payout.status === 'REQUESTED' || payout.status === 'APPROVED') {
-        activeWithdrawals += payout.amount;
-      } else if (payout.status === 'PAID') {
-        activeWithdrawals += payout.amount;
-        totalWithdrawn += payout.amount;
-      }
-    }
-
-    const availableBalance = Math.max(0, Number((availableCredits - activeWithdrawals).toFixed(2)));
-
-    return {
-      availableBalance,
-      pendingLockedBalance: Number(pendingLockedBalance.toFixed(2)),
-      totalWithdrawn: Number(totalWithdrawn.toFixed(2)),
-      lifetimeEarnings: Number(lifetimeEarnings.toFixed(2)),
-    };
+    const [ledger, payouts] = await Promise.all([
+      this.getLedgerByPartnerId(partnerId),
+      this.getPayoutRequests(partnerId),
+    ]);
+    return computePartnerWalletBalance(ledger, payouts);
   },
 
   async creditDirectBalance(partnerId: string, amount: number): Promise<void> {
@@ -1463,19 +1512,28 @@ export const partnerRepo = {
       .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
   },
 
-  async markNotificationRead(notificationId: string): Promise<void> {
+  async markNotificationRead(notificationId: string, partnerId?: string): Promise<boolean> {
+    let updated = false;
     if (isMySqlConnected) {
       try {
         const db = getDb();
-        await db.query('UPDATE partner_notifications SET is_read = 1 WHERE id = ?', [notificationId]);
+        const [result]: any = partnerId
+          ? await db.query(
+              'UPDATE partner_notifications SET is_read = 1 WHERE id = ? AND partner_id = ?',
+              [notificationId, partnerId]
+            )
+          : await db.query('UPDATE partner_notifications SET is_read = 1 WHERE id = ?', [notificationId]);
+        updated = Boolean(result && result.affectedRows > 0);
       } catch (err) {
         console.error('MySQL markNotificationRead error:', err);
       }
     }
     const n = memoryStore.partnerNotifications.get(notificationId);
-    if (n) {
+    if (n && (!partnerId || n.partnerId === partnerId)) {
       n.isRead = true;
+      updated = true;
     }
+    return updated;
   },
 
   async authenticatePartner(params: {

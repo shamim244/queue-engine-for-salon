@@ -452,26 +452,25 @@ export const couponRepo = {
     if (isMySqlConnected) {
       try {
         const db = getDb();
-        // 1. Check completed queue tickets
-        const [ticketRows] = await db.query<any[]>(
-          `SELECT COUNT(*) as cnt FROM queue_tickets
-           WHERE salon_id = ?
-             AND (customer_phone LIKE ? OR customer_phone = ?)
-             AND status IN ('COMPLETED', 'IN_CHAIR')`,
-          [salonId, `%${last10}`, phone]
-        );
+        const [[ticketRows], [appRows]] = await Promise.all([
+          db.query<any[]>(
+            `SELECT COUNT(*) as cnt FROM queue_tickets
+             WHERE salon_id = ?
+               AND (customer_phone LIKE ? OR customer_phone = ?)
+               AND status IN ('COMPLETED', 'IN_CHAIR')`,
+            [salonId, `%${last10}`, phone]
+          ),
+          db.query<any[]>(
+            `SELECT COUNT(*) as cnt FROM appointments
+             WHERE salon_id = ?
+               AND (customer_phone LIKE ? OR customer_phone = ?)
+               AND status = 'COMPLETED'`,
+            [salonId, `%${last10}`, phone]
+          ),
+        ]);
         if (ticketRows && ticketRows[0]) {
           count += Number(ticketRows[0].cnt || 0);
         }
-
-        // 2. Check completed appointments
-        const [appRows] = await db.query<any[]>(
-          `SELECT COUNT(*) as cnt FROM appointments
-           WHERE salon_id = ?
-             AND (customer_phone LIKE ? OR customer_phone = ?)
-             AND status = 'COMPLETED'`,
-          [salonId, `%${last10}`, phone]
-        );
         if (appRows && appRows[0]) {
           count += Number(appRows[0].cnt || 0);
         }

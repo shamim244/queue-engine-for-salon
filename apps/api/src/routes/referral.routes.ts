@@ -170,10 +170,41 @@ export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
     }
   )
 
-  // 3. Record Attribution (e.g. at signup or visit)
+  // 3. Record Attribution (Authenticated & scoped to prevent attribution spoofing)
   .post(
     '/attribute',
-    async ({ body, set }) => {
+    async ({ body, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'CUSTOMER',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
+      if (guard.user.role !== 'SUPER_ADMIN') {
+        if (body.referralType === 'B2B_OWNER') {
+          const userOrgId = guard.user.organizationId || guard.user.organization?.id || null;
+          if (!userOrgId || !body.referredOrgId || body.referredOrgId.trim() !== userOrgId) {
+            set.status = 403;
+            return {
+              success: false,
+              message: 'Forbidden: Cannot attribute referral for another organization.',
+            };
+          }
+        } else if (guard.user.role === 'CUSTOMER') {
+          const userPhone = normalizeLast10(guard.user.phone);
+          const reqPhone = normalizeLast10(body.referredPhone);
+          if (userPhone.length < 10 || userPhone !== reqPhone) {
+            set.status = 403;
+            return {
+              success: false,
+              message: 'Forbidden: Cannot attribute referral for another customer phone.',
+            };
+          }
+        }
+      }
+
       try {
         const attribution = await referralService.attributeReferral({
           referralType: body.referralType as any,
@@ -263,6 +294,7 @@ export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
               COUNT(*) AS completed_visits 
              FROM queue_tickets 
              WHERE (salon_id = ? OR salon_id = ?) 
+               AND status = 'COMPLETED'
                AND customer_phone IS NOT NULL 
                AND TRIM(customer_phone) != ''
              GROUP BY customer_phone, customer_name
@@ -330,7 +362,7 @@ export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
         } else {
           // In-memory fallback
           for (const t of memoryStore.tickets.values()) {
-            if ((t.salonId === salon.id || t.salonId === salon.slug) && t.customerPhone) {
+            if ((t.salonId === salon.id || t.salonId === salon.slug) && t.customerPhone && t.status === 'COMPLETED') {
               totalCompletedVisits++;
             }
           }

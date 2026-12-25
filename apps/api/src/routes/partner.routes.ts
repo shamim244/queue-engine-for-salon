@@ -1,23 +1,40 @@
 import crypto from 'node:crypto';
 import { Elysia, t } from 'elysia';
-import { partnerRepo, sanitizePartner } from '../db/repositories/partner.repo';
+import {
+  partnerRepo,
+  sanitizePartner,
+  computePartnerWalletBalance,
+} from '../db/repositories/partner.repo';
 import { repository } from '../db/repository';
 import { phoneValidator } from '../security/phone-validator';
 import { uniquenessService } from '../security/uniqueness.service';
 import { requireAuthRole } from '../security/route-auth';
-import type { Partner, PartnerStatus, PartnerPersona, PartnerCommissionModel, PartnerDurationType } from '../engine/types';
+import type {
+  Partner,
+  PartnerStatus,
+  PartnerPersona,
+  PartnerCommissionModel,
+  PartnerDurationType,
+  PartnerSalonAttribution,
+  PartnerWalletLedgerEntry,
+  PartnerPayoutRequest,
+} from '../engine/types';
 
-const PARTNER_SESSION_SECRET =
-  process.env.JWT_SECRET || process.env.AUTH_SECRET || 'eq_partner_hmac_dev_key';
+const configuredPartnerSecret = process.env.JWT_SECRET || process.env.AUTH_SECRET;
+if (!configuredPartnerSecret && process.env.NODE_ENV === 'production') {
+  throw new Error('JWT_SECRET or AUTH_SECRET must be set in production for partner sessions.');
+}
+const PARTNER_SESSION_SECRET = configuredPartnerSecret || crypto.randomBytes(32).toString('hex');
+const PARTNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 export function issuePartnerSessionToken(partnerId: string): string {
-  const ts = Date.now().toString();
+  const exp = (Date.now() + PARTNER_SESSION_TTL_MS).toString();
   const sig = crypto
     .createHmac('sha256', PARTNER_SESSION_SECRET)
-    .update(`${partnerId}:${ts}`)
+    .update(`${partnerId}:${exp}`)
     .digest('hex')
     .slice(0, 24);
-  return `part_sess_${partnerId}_${ts}_${sig}`;
+  return `part_sess_${partnerId}_${exp}_${sig}`;
 }
 
 export function verifyPartnerSessionToken(token: string): string | null {
@@ -27,15 +44,18 @@ export function verifyPartnerSessionToken(token: string): string | null {
   if (sigIdx <= 0) return null;
   const sig = rest.slice(sigIdx + 1);
   const prefix = rest.slice(0, sigIdx);
-  const tsIdx = prefix.lastIndexOf('_');
-  if (tsIdx <= 0) return null;
-  const partnerId = prefix.slice(0, tsIdx);
-  const ts = prefix.slice(tsIdx + 1);
-  if (!partnerId || !/^\d+$/.test(ts) || !/^[a-f0-9]{24}$/i.test(sig)) return null;
+  const expIdx = prefix.lastIndexOf('_');
+  if (expIdx <= 0) return null;
+  const partnerId = prefix.slice(0, expIdx);
+  const expStr = prefix.slice(expIdx + 1);
+  if (!partnerId || !/^\d+$/.test(expStr) || !/^[a-f0-9]{24}$/i.test(sig)) return null;
+
+  const expMs = Number(expStr);
+  if (!Number.isFinite(expMs) || Date.now() > expMs) return null;
 
   const expectedSig = crypto
     .createHmac('sha256', PARTNER_SESSION_SECRET)
-    .update(`${partnerId}:${ts}`)
+    .update(`${partnerId}:${expStr}`)
     .digest('hex')
     .slice(0, 24);
 
@@ -118,82 +138,51 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
     }
   )
 
-  // 2. Partner Login (Multi-identifier or Phone)
+  // 2. Partner Login (Multi-identifier + Required Password)
   .post(
     '/login',
     async ({ body, set }) => {
       const identifier = (body.identifier || body.phone || '').trim();
-      const password = body.password;
+      const password = typeof body.password === 'string' ? body.password : '';
 
       if (!identifier) {
         set.status = 400;
         return { success: false, message: 'Identifier or phone number is required.' };
       }
 
-      if (password) {
-        try {
-          const authResult = await partnerRepo.authenticatePartner({ identifier, password });
-          const token = issuePartnerSessionToken(authResult.partner.id);
+      if (!password.trim()) {
+        set.status = 400;
+        return { success: false, message: 'Password is required.' };
+      }
+
+      try {
+        const authResult = await partnerRepo.authenticatePartner({ identifier, password });
+        const token = issuePartnerSessionToken(authResult.partner.id);
+        return {
+          success: true,
+          token,
+          partner: sanitizePartner(authResult.partner),
+        };
+      } catch (err: any) {
+        if (err.message.includes('NO_PASSWORD_SET')) {
+          set.status = 400;
           return {
-            success: true,
-            token,
-            partner: sanitizePartner(authResult.partner),
+            success: false,
+            code: 'PASSWORD_NOT_SET',
+            message: 'No password configured for this partner account. Please contact Super Admin to set your password.',
           };
-        } catch (err: any) {
-          if (err.message.includes('NO_PASSWORD_SET')) {
-            set.status = 400;
-            return {
-              success: false,
-              code: 'PASSWORD_NOT_SET',
-              message: 'No password configured for this partner account. Please contact Super Admin to set your password.',
-            };
-          }
-          if (
-            err.message.includes('pending Super Admin review') ||
-            err.message.includes('rejected') ||
-            err.message.includes('suspended')
-          ) {
-            set.status = 403;
-          } else {
-            set.status = 401;
-          }
-          return { success: false, message: err.message };
         }
+        if (
+          err.message.includes('pending Super Admin review') ||
+          err.message.includes('rejected') ||
+          err.message.includes('suspended')
+        ) {
+          set.status = 403;
+        } else {
+          set.status = 401;
+        }
+        return { success: false, message: err.message };
       }
-
-      // Legacy fallback if no password passed (e.g. OTP flow in existing test mocks)
-      const cleanPhone = identifier;
-      const partners = await partnerRepo.getAllPartners();
-      const partner = partners.find(
-        (p) => p.phone === cleanPhone || p.phone.replace(/\D/g, '').endsWith(cleanPhone.replace(/\D/g, ''))
-      );
-
-      if (!partner) {
-        set.status = 404;
-        return { success: false, message: 'No partner account found with this phone number. Please submit an application.' };
-      }
-
-      if (partner.status === 'PENDING_REVIEW') {
-        set.status = 403;
-        return { success: false, message: 'Your application is currently under review by Super Admin.' };
-      }
-
-      if (partner.status === 'REJECTED') {
-        set.status = 403;
-        return { success: false, message: 'Your partner application was not approved.' };
-      }
-
-      if (partner.status === 'PAUSED') {
-        set.status = 403;
-        return { success: false, message: 'Your partner account is currently suspended. Please contact support.' };
-      }
-
-      const token = issuePartnerSessionToken(partner.id);
-      return {
-        success: true,
-        token,
-        partner: sanitizePartner(partner),
-      };
     },
     {
       body: t.Object({
@@ -345,9 +334,11 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
       return { success: false, message: 'Unauthorized. Partner token or header required.' };
     }
 
-    const wallet = await partnerRepo.getWalletBalance(partner.id);
-    const attributions = await partnerRepo.getAttributionsByPartnerId(partner.id);
-    const notifications = await partnerRepo.getNotifications(partner.id);
+    const [wallet, attributions, notifications] = await Promise.all([
+      partnerRepo.getWalletBalance(partner.id),
+      partnerRepo.getAttributionsByPartnerId(partner.id),
+      partnerRepo.getNotifications(partner.id),
+    ]);
 
     const stats = {
       totalSalons: attributions.length,
@@ -380,7 +371,11 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
         return { success: false, message: 'Password must be at least 8 characters long.' };
       }
 
-      if (partner.passwordHash && body.currentPassword) {
+      if (partner.passwordHash) {
+        if (!body.currentPassword) {
+          set.status = 400;
+          return { success: false, message: 'Current password is required.' };
+        }
         const isMatch = await Bun.password.verify(body.currentPassword, partner.passwordHash);
         if (!isMatch) {
           set.status = 400;
@@ -604,9 +599,11 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
       return { success: false, message: 'Unauthorized' };
     }
 
-    const ledger = await partnerRepo.getLedgerByPartnerId(partner.id);
-    const payouts = await partnerRepo.getPayoutRequests(partner.id);
-    const wallet = await partnerRepo.getWalletBalance(partner.id);
+    const [ledger, payouts] = await Promise.all([
+      partnerRepo.getLedgerByPartnerId(partner.id),
+      partnerRepo.getPayoutRequests(partner.id),
+    ]);
+    const wallet = computePartnerWalletBalance(ledger, payouts);
 
     return {
       success: true,
@@ -769,7 +766,7 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
     };
   })
 
-  // 11. Mark Notification as Read
+  // 11. Mark Notification as Read (Ownership enforced)
   .patch('/me/notifications/:id/read', async ({ params, headers, query, set }) => {
     const partner = await resolvePartner(headers, query);
     if (!partner) {
@@ -777,7 +774,11 @@ export const partnerRoutes = new Elysia({ prefix: '/api/v1/partners' })
       return { success: false, message: 'Unauthorized' };
     }
 
-    await partnerRepo.markNotificationRead(params.id);
+    const updated = await partnerRepo.markNotificationRead(params.id, partner.id);
+    if (!updated) {
+      set.status = 404;
+      return { success: false, message: 'Notification not found' };
+    }
     return { success: true };
   });
 
@@ -792,25 +793,52 @@ export const adminPartnerRoutes = new Elysia({ prefix: '/api/v1/admin/partners' 
     );
     if (!guard.ok) return guard.body;
   })
-  // 1. List All Partners with KPI Aggregates
+  // 1. List All Partners with KPI Aggregates (batched, no N+1)
   .get('/', async ({ query }) => {
-    const partners = await partnerRepo.getAllPartners({
-      persona: query.persona,
-      status: query.status,
-    });
+    const [partners, allAttributions, allLedger, allPayouts] = await Promise.all([
+      partnerRepo.getAllPartners({
+        persona: query.persona,
+        status: query.status,
+      }),
+      partnerRepo.getAllAttributions(),
+      partnerRepo.getAllLedgerEntries(),
+      partnerRepo.getPayoutRequests(),
+    ]);
 
-    const partnersWithStats = await Promise.all(
-      partners.map(async (p) => {
-        const wallet = await partnerRepo.getWalletBalance(p.id);
-        const attributions = await partnerRepo.getAttributionsByPartnerId(p.id);
-        return {
-          ...sanitizePartner(p),
-          wallet,
-          salonCount: attributions.length,
-          qualifiedSalonCount: attributions.filter((a) => a.qualificationStatus === 'QUALIFIED').length,
-        };
-      })
-    );
+    const attrsByPartner = new Map<string, PartnerSalonAttribution[]>();
+    for (const a of allAttributions) {
+      const list = attrsByPartner.get(a.partnerId) || [];
+      list.push(a);
+      attrsByPartner.set(a.partnerId, list);
+    }
+
+    const ledgerByPartner = new Map<string, PartnerWalletLedgerEntry[]>();
+    for (const l of allLedger) {
+      const list = ledgerByPartner.get(l.partnerId) || [];
+      list.push(l);
+      ledgerByPartner.set(l.partnerId, list);
+    }
+
+    const payoutsByPartner = new Map<string, PartnerPayoutRequest[]>();
+    for (const p of allPayouts) {
+      const list = payoutsByPartner.get(p.partnerId) || [];
+      list.push(p);
+      payoutsByPartner.set(p.partnerId, list);
+    }
+
+    const partnersWithStats = partners.map((p) => {
+      const attributions = attrsByPartner.get(p.id) || [];
+      const wallet = computePartnerWalletBalance(
+        ledgerByPartner.get(p.id) || [],
+        payoutsByPartner.get(p.id) || []
+      );
+      return {
+        ...sanitizePartner(p),
+        wallet,
+        salonCount: attributions.length,
+        qualifiedSalonCount: attributions.filter((a) => a.qualificationStatus === 'QUALIFIED').length,
+      };
+    });
 
     return {
       success: true,
@@ -908,10 +936,12 @@ export const adminPartnerRoutes = new Elysia({ prefix: '/api/v1/admin/partners' 
       return { success: false, message: 'Partner not found' };
     }
 
-    const wallet = await partnerRepo.getWalletBalance(partner.id);
-    const attributions = await partnerRepo.getAttributionsByPartnerId(partner.id);
-    const ledger = await partnerRepo.getLedgerByPartnerId(partner.id);
-    const payouts = await partnerRepo.getPayoutRequests(partner.id);
+    const [attributions, ledger, payouts] = await Promise.all([
+      partnerRepo.getAttributionsByPartnerId(partner.id),
+      partnerRepo.getLedgerByPartnerId(partner.id),
+      partnerRepo.getPayoutRequests(partner.id),
+    ]);
+    const wallet = computePartnerWalletBalance(ledger, payouts);
 
     return {
       success: true,
@@ -1040,20 +1070,22 @@ export const adminPartnerRoutes = new Elysia({ prefix: '/api/v1/admin/partners' 
     }
   )
 
-  // 5. List All Withdrawal Requests
+  // 5. List All Withdrawal Requests (deduped partner lookup)
   .get('/payouts', async () => {
-    const payouts = await partnerRepo.getPayoutRequests();
-    const payoutsWithPartner = await Promise.all(
-      payouts.map(async (p) => {
-        const partner = await partnerRepo.getPartnerById(p.partnerId);
-        return {
-          ...p,
-          partnerName: partner?.fullName || 'Unknown',
-          partnerPhone: partner?.phone || '',
-          partnerPersona: partner?.persona || 'GROUND_HUSTLER',
-        };
-      })
-    );
+    const [payouts, partners] = await Promise.all([
+      partnerRepo.getPayoutRequests(),
+      partnerRepo.getAllPartners(),
+    ]);
+    const partnerMap = new Map(partners.map((p) => [p.id, p]));
+    const payoutsWithPartner = payouts.map((p) => {
+      const partner = partnerMap.get(p.partnerId);
+      return {
+        ...p,
+        partnerName: partner?.fullName || 'Unknown',
+        partnerPhone: partner?.phone || '',
+        partnerPersona: partner?.persona || 'GROUND_HUSTLER',
+      };
+    });
 
     return {
       success: true,

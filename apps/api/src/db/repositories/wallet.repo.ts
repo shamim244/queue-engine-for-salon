@@ -33,13 +33,20 @@ function mapRowToTransaction(r: any): WalletTransaction {
   };
 }
 
+function normalizeWalletIdentifier(walletType: WalletType, identifier: string): string {
+  const trimmed = (identifier || '').trim();
+  if (walletType !== 'CONSUMER') return trimmed;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : trimmed;
+}
+
 export const walletRepo = {
   async getOrCreateWallet(
     walletType: WalletType,
     identifier: string,
     salonId?: string | null
   ): Promise<Wallet> {
-    const cleanId = identifier.trim();
+    const cleanId = normalizeWalletIdentifier(walletType, identifier);
 
     // 1. Check in MySQL if connected
     if (isMySqlConnected) {
@@ -104,7 +111,7 @@ export const walletRepo = {
       if (
         walletType === 'CONSUMER' &&
         w.walletType === 'CONSUMER' &&
-        w.consumerPhone === cleanId &&
+        normalizeWalletIdentifier('CONSUMER', w.consumerPhone || '') === cleanId &&
         (!salonId || w.salonId === salonId)
       ) {
         return w;
@@ -137,22 +144,74 @@ export const walletRepo = {
       throw new Error('Credit amount must be greater than zero.');
     }
 
-    let wallet = memoryStore.wallets.get(walletId);
-
     if (isMySqlConnected) {
+      const conn = await getDb().getConnection();
       try {
-        const db = getDb();
-        const [rows] = await db.query<any[]>('SELECT * FROM wallets WHERE id = ? FOR UPDATE', [
+        await conn.beginTransaction();
+        const [rows] = await conn.query<any[]>('SELECT * FROM wallets WHERE id = ? FOR UPDATE', [
           walletId,
         ]);
-        if (rows && rows.length > 0) {
-          wallet = mapRowToWallet(rows[0]);
+        if (!rows || rows.length === 0) {
+          throw new Error(`Wallet not found: ${walletId}`);
         }
-      } catch (err: any) {
-        console.warn(`[walletRepo.creditWallet] MySQL lock error: ${err.message}`);
+
+        const lockedWallet = mapRowToWallet(rows[0]);
+        const balanceAfter = Math.round((lockedWallet.balance + amount) * 100) / 100;
+        const now = new Date();
+        const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const tx: WalletTransaction = {
+          id: txId,
+          walletId,
+          walletType: lockedWallet.walletType,
+          ownerOrgId: lockedWallet.ownerOrgId || null,
+          consumerPhone: lockedWallet.consumerPhone || null,
+          salonId: lockedWallet.salonId || null,
+          type: 'CREDIT',
+          amount,
+          balanceAfter,
+          reason,
+          referenceId: referenceId || null,
+          createdAt: now,
+        };
+
+        await conn.query('UPDATE wallets SET balance = balance + ?, updated_at = NOW() WHERE id = ?', [
+          amount,
+          walletId,
+        ]);
+        await conn.query(
+          `INSERT INTO wallet_transactions (id, wallet_id, wallet_type, owner_org_id, consumer_phone, salon_id, type, amount, balance_after, reason, reference_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            tx.id,
+            tx.walletId,
+            tx.walletType,
+            tx.ownerOrgId,
+            tx.consumerPhone,
+            tx.salonId,
+            tx.type,
+            tx.amount,
+            tx.balanceAfter,
+            tx.reason,
+            tx.referenceId,
+          ]
+        );
+        await conn.commit();
+
+        // Update memoryStore ONLY after transaction commit succeeds
+        lockedWallet.balance = balanceAfter;
+        lockedWallet.updatedAt = now;
+        memoryStore.wallets.set(walletId, lockedWallet);
+        memoryStore.walletTransactions.set(tx.id, tx);
+        return { wallet: lockedWallet, transaction: tx };
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
       }
     }
 
+    const wallet = memoryStore.wallets.get(walletId);
     if (!wallet) {
       throw new Error(`Wallet not found: ${walletId}`);
     }
@@ -179,15 +238,63 @@ export const walletRepo = {
 
     memoryStore.wallets.set(walletId, wallet);
     memoryStore.walletTransactions.set(tx.id, tx);
+    return { wallet, transaction: tx };
+  },
+
+  async debitWallet(
+    walletId: string,
+    amount: number,
+    reason: string,
+    referenceId?: string | null
+  ): Promise<{ wallet: Wallet; transaction: WalletTransaction }> {
+    if (amount <= 0) {
+      throw new Error('Debit amount must be greater than zero.');
+    }
 
     if (isMySqlConnected) {
+      const conn = await getDb().getConnection();
       try {
-        const db = getDb();
-        await db.query('UPDATE wallets SET balance = balance + ?, updated_at = NOW() WHERE id = ?', [
-          amount,
+        await conn.beginTransaction();
+        const [rows] = await conn.query<any[]>('SELECT * FROM wallets WHERE id = ? FOR UPDATE', [
           walletId,
         ]);
-        await db.query(
+        if (!rows || rows.length === 0) {
+          throw new Error(`Wallet not found: ${walletId}`);
+        }
+
+        const lockedWallet = mapRowToWallet(rows[0]);
+        if (lockedWallet.balance < amount) {
+          throw new Error(
+            `Insufficient wallet balance. Available: ₹${lockedWallet.balance.toFixed(2)}, Requested: ₹${amount.toFixed(2)}.`
+          );
+        }
+
+        const balanceAfter = Math.round((lockedWallet.balance - amount) * 100) / 100;
+        const now = new Date();
+        const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+        const tx: WalletTransaction = {
+          id: txId,
+          walletId,
+          walletType: lockedWallet.walletType,
+          ownerOrgId: lockedWallet.ownerOrgId || null,
+          consumerPhone: lockedWallet.consumerPhone || null,
+          salonId: lockedWallet.salonId || null,
+          type: 'DEBIT',
+          amount,
+          balanceAfter,
+          reason,
+          referenceId: referenceId || null,
+          createdAt: now,
+        };
+
+        const [updateRes]: any = await conn.query(
+          'UPDATE wallets SET balance = balance - ?, updated_at = NOW() WHERE id = ? AND balance >= ?',
+          [amount, walletId, amount]
+        );
+        if (!updateRes || updateRes.affectedRows === 0) {
+          throw new Error(`Insufficient wallet balance for debit of ₹${amount.toFixed(2)}.`);
+        }
+        await conn.query(
           `INSERT INTO wallet_transactions (id, wallet_id, wallet_type, owner_org_id, consumer_phone, salon_id, type, amount, balance_after, reason, reference_id)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
@@ -204,40 +311,23 @@ export const walletRepo = {
             tx.referenceId,
           ]
         );
-      } catch (err: any) {
-        console.warn(`[walletRepo.creditWallet] MySQL persist error: ${err.message}`);
+        await conn.commit();
+
+        // Update memoryStore ONLY after transaction commit succeeds
+        lockedWallet.balance = balanceAfter;
+        lockedWallet.updatedAt = now;
+        memoryStore.wallets.set(walletId, lockedWallet);
+        memoryStore.walletTransactions.set(tx.id, tx);
+        return { wallet: lockedWallet, transaction: tx };
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
       }
     }
 
-    return { wallet, transaction: tx };
-  },
-
-  async debitWallet(
-    walletId: string,
-    amount: number,
-    reason: string,
-    referenceId?: string | null
-  ): Promise<{ wallet: Wallet; transaction: WalletTransaction }> {
-    if (amount <= 0) {
-      throw new Error('Debit amount must be greater than zero.');
-    }
-
-    let wallet = memoryStore.wallets.get(walletId);
-
-    if (isMySqlConnected) {
-      try {
-        const db = getDb();
-        const [rows] = await db.query<any[]>('SELECT * FROM wallets WHERE id = ? FOR UPDATE', [
-          walletId,
-        ]);
-        if (rows && rows.length > 0) {
-          wallet = mapRowToWallet(rows[0]);
-        }
-      } catch (err: any) {
-        console.warn(`[walletRepo.debitWallet] MySQL lock error: ${err.message}`);
-      }
-    }
-
+    const wallet = memoryStore.wallets.get(walletId);
     if (!wallet) {
       throw new Error(`Wallet not found: ${walletId}`);
     }
@@ -271,41 +361,6 @@ export const walletRepo = {
 
     memoryStore.wallets.set(walletId, wallet);
     memoryStore.walletTransactions.set(tx.id, tx);
-
-    if (isMySqlConnected) {
-      try {
-        const db = getDb();
-        const [updateRes]: any = await db.query(
-          'UPDATE wallets SET balance = balance - ?, updated_at = NOW() WHERE id = ? AND balance >= ?',
-          [amount, walletId, amount]
-        );
-        if (updateRes.affectedRows === 0) {
-          wallet.balance = Math.round((wallet.balance + amount) * 100) / 100;
-          throw new Error(`Insufficient wallet balance for debit of ₹${amount.toFixed(2)}.`);
-        }
-        await db.query(
-          `INSERT INTO wallet_transactions (id, wallet_id, wallet_type, owner_org_id, consumer_phone, salon_id, type, amount, balance_after, reason, reference_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            tx.id,
-            tx.walletId,
-            tx.walletType,
-            tx.ownerOrgId,
-            tx.consumerPhone,
-            tx.salonId,
-            tx.type,
-            tx.amount,
-            tx.balanceAfter,
-            tx.reason,
-            tx.referenceId,
-          ]
-        );
-      } catch (err: any) {
-        console.warn(`[walletRepo.debitWallet] MySQL persist error: ${err.message}`);
-        throw err;
-      }
-    }
-
     return { wallet, transaction: tx };
   },
 

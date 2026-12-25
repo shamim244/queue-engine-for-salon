@@ -348,11 +348,17 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
 
   describe('3. Staff Station, Concurrency, and 4-Way Synchronization', () => {
     it('POST /api/auth/staff/preference should enforce duration pace bounds and reject invalid values', async () => {
+      const staffAuth = await authService.authenticateUser('ramesh', 'Ramesh@123');
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${staffAuth?.session?.token || ''}`,
+      };
+
       // Pacing too fast (< 5 mins)
       const resTooLow = await app.handle(
         new Request('http://localhost/api/auth/staff/preference', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             staffId: 'stylist-ramesh-01',
             customAvgDurationMinutes: 2,
@@ -365,7 +371,7 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
       const resTooHigh = await app.handle(
         new Request('http://localhost/api/auth/staff/preference', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             staffId: 'stylist-ramesh-01',
             customAvgDurationMinutes: 180,
@@ -376,6 +382,7 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
     });
 
     it('POST /api/auth/staff/preference should calibrate stylist speed pace and broadcast QUEUE_UPDATED', async () => {
+      const staffAuth = await authService.authenticateUser('ramesh', 'Ramesh@123');
       let broadcastReceived: any = null;
       websocketHub.addClient('client-admin', 'ADMIN', (msg) => {
         broadcastReceived = JSON.parse(msg);
@@ -384,7 +391,10 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
       const res = await app.handle(
         new Request('http://localhost/api/auth/staff/preference', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth?.session?.token || ''}`,
+          },
           body: JSON.stringify({
             staffId: 'stylist-ramesh-01',
             customAvgDurationMinutes: 15,

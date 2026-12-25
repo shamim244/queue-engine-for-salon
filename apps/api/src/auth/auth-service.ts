@@ -1,5 +1,6 @@
 import { isMySqlConnected, getDb } from '../db/mysql';
 import { repository } from '../db/repository';
+import { cacheService } from '../cache/cache.service';
 import type { User, UserRole, UserStatus, Customer, Session, Organization, Salon, Stylist } from '../engine/types';
 import { generateSecureId } from '../security/id-generator';
 import { parseAndValidateMobile } from '../security/phone-validator';
@@ -7,7 +8,15 @@ import { parseAndValidateMobile } from '../security/phone-validator';
 // In-Memory user & session storage fallback
 const memoryUsers = new Map<string, User>();
 const memorySessions = new Map<string, Session>();
+const memorySessionCachedAt = new Map<string, number>();
 const memoryCustomers = new Map<string, Customer>();
+const LOCAL_SESSION_CACHE_TTL_MS = 10_000;
+const sessionCacheKey = (token: string) => `session:${token}`;
+
+function getSessionTtlSeconds(expiresAt: string | Date): number {
+  const remainingMs = new Date(expiresAt).getTime() - Date.now();
+  return Math.max(1, Math.floor(remainingMs / 1000));
+}
 
 export interface AuthenticatedUser extends User {
   user: User;
@@ -271,6 +280,11 @@ export const authService = {
     };
 
     memorySessions.set(token, session);
+    memorySessionCachedAt.set(token, Date.now());
+
+    if (cacheService.isRedisAvailable()) {
+      await cacheService.set(sessionCacheKey(token), session, getSessionTtlSeconds(expiresAt)).catch(() => {});
+    }
 
     if (isMySqlConnected) {
       const db = getDb();
@@ -285,7 +299,33 @@ export const authService = {
   },
 
   async validateSession(token: string): Promise<AuthenticatedUser | null> {
-    let session: Session | null = memorySessions.get(token) || null;
+    if (!token) return null;
+
+    let session: Session | null = null;
+    const key = sessionCacheKey(token);
+    const redisAvailable = cacheService.isRedisAvailable();
+
+    if (redisAvailable) {
+      // Check centralized Redis first so revocations on other workers take effect immediately
+      session = await cacheService.get<Session>(key).catch(() => null);
+      if (session) {
+        memorySessions.set(token, session);
+        memorySessionCachedAt.set(token, Date.now());
+      } else {
+        memorySessions.delete(token);
+        memorySessionCachedAt.delete(token);
+      }
+    } else {
+      const local = memorySessions.get(token) || null;
+      const cachedAt = memorySessionCachedAt.get(token) || 0;
+      const isLocalFresh = !isMySqlConnected || Date.now() - cachedAt < LOCAL_SESSION_CACHE_TTL_MS;
+      if (local && isLocalFresh) {
+        session = local;
+      } else if (local && isMySqlConnected) {
+        memorySessions.delete(token);
+        memorySessionCachedAt.delete(token);
+      }
+    }
 
     if (!session && isMySqlConnected) {
       try {
@@ -306,6 +346,10 @@ export const authService = {
             createdAt: r.created_at,
           };
           memorySessions.set(token, session);
+          memorySessionCachedAt.set(token, Date.now());
+          if (redisAvailable) {
+            await cacheService.set(key, session, getSessionTtlSeconds(session.expiresAt)).catch(() => {});
+          }
         }
       } catch (err: any) {
         console.warn(`[authService.validateSession] MySQL lookup error: ${err.message}`);
@@ -315,6 +359,10 @@ export const authService = {
     if (!session) return null;
     if (new Date(session.expiresAt).getTime() <= Date.now()) {
       memorySessions.delete(token);
+      memorySessionCachedAt.delete(token);
+      if (redisAvailable) {
+        await cacheService.del(key).catch(() => {});
+      }
       return null;
     }
 
@@ -330,6 +378,10 @@ export const authService = {
 
   async revokeSession(token: string): Promise<boolean> {
     memorySessions.delete(token);
+    memorySessionCachedAt.delete(token);
+    if (cacheService.isRedisAvailable()) {
+      await cacheService.del(sessionCacheKey(token)).catch(() => {});
+    }
     if (isMySqlConnected) {
       const db = getDb();
       await db.query('DELETE FROM sessions WHERE token = ?', [token]);
@@ -346,29 +398,61 @@ export const authService = {
   },
 
   async revokeAllOtherSessions(userId: string, keepToken?: string | null): Promise<boolean> {
+    const tokensToInvalidate = new Set<string>();
     for (const [t, s] of memorySessions.entries()) {
       if (s.userId === userId && t !== keepToken) {
+        tokensToInvalidate.add(t);
         memorySessions.delete(t);
+        memorySessionCachedAt.delete(t);
       }
     }
     if (isMySqlConnected) {
       const db = getDb();
+      if (cacheService.isRedisAvailable()) {
+        const [rows]: any = keepToken
+          ? await db.query('SELECT token FROM sessions WHERE user_id = ? AND token <> ?', [userId, keepToken])
+          : await db.query('SELECT token FROM sessions WHERE user_id = ?', [userId]);
+        for (const r of rows || []) {
+          if (r.token) tokensToInvalidate.add(r.token);
+        }
+      }
       if (keepToken) {
         await db.query('DELETE FROM sessions WHERE user_id = ? AND token <> ?', [userId, keepToken]);
       } else {
         await db.query('DELETE FROM sessions WHERE user_id = ?', [userId]);
       }
     }
+    if (cacheService.isRedisAvailable() && tokensToInvalidate.size > 0) {
+      await Promise.all(
+        Array.from(tokensToInvalidate).map((t) => cacheService.del(sessionCacheKey(t)).catch(() => {}))
+      );
+    }
     return true;
   },
 
   async revokeAllUserSessions(userId: string): Promise<boolean> {
+    const tokensToInvalidate = new Set<string>();
     for (const [t, s] of memorySessions.entries()) {
-      if (s.userId === userId) memorySessions.delete(t);
+      if (s.userId === userId) {
+        tokensToInvalidate.add(t);
+        memorySessions.delete(t);
+        memorySessionCachedAt.delete(t);
+      }
     }
     if (isMySqlConnected) {
       const db = getDb();
+      if (cacheService.isRedisAvailable()) {
+        const [rows]: any = await db.query('SELECT token FROM sessions WHERE user_id = ?', [userId]);
+        for (const r of rows || []) {
+          if (r.token) tokensToInvalidate.add(r.token);
+        }
+      }
       await db.query('DELETE FROM sessions WHERE user_id = ?', [userId]);
+    }
+    if (cacheService.isRedisAvailable() && tokensToInvalidate.size > 0) {
+      await Promise.all(
+        Array.from(tokensToInvalidate).map((t) => cacheService.del(sessionCacheKey(t)).catch(() => {}))
+      );
     }
     return true;
   },
@@ -556,9 +640,11 @@ export const authService = {
       );
     }
 
-    // Attach salon and org names
-    const salons = await repository.getAllSalons();
-    const orgs = await repository.getAllOrganizations();
+    // Attach salon and org names in parallel
+    const [salons, orgs] = await Promise.all([
+      repository.getAllSalons(),
+      repository.getAllOrganizations(),
+    ]);
     const salonMap = new Map(salons.map((s) => [s.id, s.name]));
     const orgMap = new Map(orgs.map((o) => [o.id, o.name]));
 
@@ -704,18 +790,16 @@ export const authService = {
 
   // Context builder for multi-branch organizations
   async buildAuthContext(user: User, session: Session): Promise<AuthenticatedUser> {
-    let salon: Salon | null = null;
-    let staff: Stylist | null = null;
-    let organization: Organization | null = null;
-    let branches: Salon[] = [];
+    const [organization, branches, directSalon] = await Promise.all([
+      user.organizationId ? repository.getOrganizationById(user.organizationId) : Promise.resolve(null),
+      user.organizationId ? repository.getSalonsByOrganizationId(user.organizationId) : Promise.resolve([]),
+      user.salonId ? repository.getSalonById(user.salonId) : Promise.resolve(null),
+    ]);
 
-    if (user.organizationId) {
-      organization = await repository.getOrganizationById(user.organizationId);
-      branches = await repository.getSalonsByOrganizationId(user.organizationId);
-    }
+    let salon: Salon | null = directSalon;
+    let staff: Stylist | null = null;
 
     if (user.salonId) {
-      salon = await repository.getSalonById(user.salonId);
       if (user.staffId && salon) {
         staff = salon.stylists.find((st) => st.id === user.staffId) || null;
       }

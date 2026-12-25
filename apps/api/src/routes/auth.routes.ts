@@ -8,6 +8,7 @@ import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { uniquenessService } from '../security/uniqueness.service';
 import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+import { stylistRepo } from '../db/repositories/stylist.repo';
 
 const OWNER_STAFF_ROLES = ['SALON_OWNER', 'BRANCH_MANAGER', 'SUPER_ADMIN'] as const;
 const TEAM_VIEW_ROLES = ['SALON_OWNER', 'BRANCH_MANAGER', 'STAFF', 'SUPER_ADMIN'] as const;
@@ -250,25 +251,35 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 5. Set or Update 4-Digit Quick PIN
-  .post('/set-pin', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/set-pin', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      [...TEAM_VIEW_ROLES]
+    );
+    if (!guard.ok) return guard.body;
+
     const { userId, pin } = body as { userId: string; pin: string };
     if (!/^\d{4}$/.test(pin)) {
       set.status = 400;
       return { success: false, message: 'PIN must be exactly 4 numeric digits' };
     }
 
-    const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-    if (token) {
-      const auth = await authService.validateSession(token);
-      if (auth) {
-        if (auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot configure mirror PINs' };
-        }
-        if (auth.role === 'STAFF' && auth.id !== userId) {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Stylists can only modify their own mirror PIN' };
-        }
+    const auth = guard.user;
+    if (auth.role === 'STAFF' && auth.id !== userId) {
+      set.status = 403;
+      return { success: false, message: 'Forbidden: Stylists can only modify their own mirror PIN' };
+    }
+    if (auth.role !== 'SUPER_ADMIN' && auth.id !== userId) {
+      const targetUser = await authService.getUserById(userId);
+      if (!targetUser) {
+        set.status = 404;
+        return { success: false, message: 'Staff user not found' };
+      }
+      if (!hasTenantStaffAccess(auth, targetUser.salonId, targetUser.organizationId)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant PIN modification denied' };
       }
     }
 
@@ -287,16 +298,28 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 6. Owner Kill Switch: Revoke all sessions for a staff member
-  .post('/staff/revoke-all', async ({ body, headers, cookie: { engine_session }, set }) => {
-    const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-    if (token) {
-      const auth = await authService.validateSession(token);
-      if (auth && (auth.role === 'CUSTOMER' || auth.role === 'STAFF')) {
+  .post('/staff/revoke-all', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      [...OWNER_STAFF_ROLES]
+    );
+    if (!guard.ok) return guard.body;
+
+    const { userId } = body as { userId: string };
+    if (guard.user.role !== 'SUPER_ADMIN') {
+      const targetUser = await authService.getUserById(userId);
+      if (!targetUser) {
+        set.status = 404;
+        return { success: false, message: 'Staff user not found' };
+      }
+      if (!hasTenantStaffAccess(guard.user, targetUser.salonId, targetUser.organizationId)) {
         set.status = 403;
-        return { success: false, message: 'Forbidden: Only owners and admins can revoke staff sessions' };
+        return { success: false, message: 'Forbidden: Cross-tenant session revocation denied' };
       }
     }
-    const { userId } = body as { userId: string };
+
     await authService.revokeAllUserSessions(userId);
     return { success: true, message: 'All active sessions for user revoked' };
   }, {
@@ -306,22 +329,24 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 7. Change Password (Staff preference panel)
-  .post('/change-password', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/change-password', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['CUSTOMER', ...TEAM_VIEW_ROLES]
+    );
+    if (!guard.ok) return guard.body;
+
     const { userId, newPassword } = body as { userId: string; newPassword: string };
     if (!newPassword || newPassword.length < 6) {
       set.status = 400;
       return { success: false, message: 'Password must be at least 6 characters long' };
     }
 
-    const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-    if (token) {
-      const auth = await authService.validateSession(token);
-      if (auth) {
-        if (auth.id !== userId && auth.role !== 'SUPER_ADMIN') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: You cannot modify credentials for another user' };
-        }
-      }
+    if (guard.user.id !== userId && guard.user.role !== 'SUPER_ADMIN') {
+      set.status = 403;
+      return { success: false, message: 'Forbidden: You cannot modify credentials for another user' };
     }
 
     const updated = await authService.updatePassword(userId, newPassword);
@@ -438,7 +463,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       return { success: false, message: 'Forbidden: Cross-tenant staff directory access denied' };
     }
     const staffUsers = await authService.listStaffUsersBySalon(targetSalonId);
-    return { staffUsers };
+    return { staffUsers: staffUsers.map((u) => authService.sanitizeUser(u)) };
   })
 
   // 9a. Get Single Staff Member Account
@@ -530,7 +555,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
         });
       }
 
-      return { success: true, user: updatedUser };
+      return { success: true, user: authService.sanitizeUser(updatedUser) };
     } catch (err: any) {
       set.status = 400;
       return { success: false, message: err.message };
@@ -615,7 +640,15 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 10. Staff Preference Update (Calibrate personal speed or status)
-  .post('/staff/preference', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/staff/preference', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      [...TEAM_VIEW_ROLES]
+    );
+    if (!guard.ok) return guard.body;
+
     const { staffId, customAvgDurationMinutes, isActive } = body as {
       staffId: string;
       customAvgDurationMinutes?: number;
@@ -629,20 +662,22 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       }
     }
 
-    const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-    if (token) {
-      const auth = await authService.validateSession(token);
-      if (auth && auth.role === 'CUSTOMER') {
+    const allSalons = await repository.getAllSalons();
+    const salon = allSalons.find((s) => s.stylists.some((st) => st.id === staffId));
+    if (guard.user.role !== 'SUPER_ADMIN') {
+      if (!salon || !isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
         set.status = 403;
-        return { success: false, message: 'Forbidden: Customers cannot calibrate staff speed pace or shifts' };
+        return { success: false, message: 'Forbidden: Cross-tenant staff preference update denied' };
+      }
+      if (guard.user.role === 'STAFF' && guard.user.staffId && guard.user.staffId !== staffId) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Stylists can only update their own preference' };
       }
     }
 
-    await repository.updateStylistPreference(staffId, { customAvgDurationMinutes, isActive });
+    await repository.updateStylistPreference(staffId, { customAvgDurationMinutes, isActive }, salon?.id);
 
     // Recalculate queue and broadcast to all connected surfaces
-    const allSalons = await repository.getAllSalons();
-    const salon = allSalons.find((s) => s.stylists.some((st) => st.id === staffId));
     if (salon) {
       await queueEngine.recalculateQueue(salon.id);
       const activeTickets = await repository.getActiveTickets(salon.id);
@@ -706,6 +741,10 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
       if (!isAuthorizedSalonStaff(guard.user, resolvedSalonId, targetSalon)) {
         set.status = 403;
         return { success: false, message: 'Forbidden: Cross-tenant service calibration denied' };
+      }
+      if (!(await stylistRepo.verifyStylistInSalon(resolvedSalonId, stylistId))) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Stylist does not belong to this salon' };
       }
 
       await repository.saveStylistServiceDurations(resolvedSalonId, stylistId, overrides);
@@ -879,7 +918,14 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 12. Platform Metrics (Super Admin)
-  .get('/platform/metrics', async () => {
+  .get('/platform/metrics', async ({ headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
     return await repository.getPlatformMetrics();
   });
 

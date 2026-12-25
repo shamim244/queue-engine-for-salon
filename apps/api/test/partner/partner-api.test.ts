@@ -26,6 +26,7 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
           fullName: 'Mohit Bansal',
           phone: '+919988776655',
           email: 'mohit@example.com',
+          password: 'MohitPassword@123',
           city: 'Agra',
           persona: 'GROUND_HUSTLER',
           payoutUpiId: 'mohit@upi',
@@ -39,12 +40,22 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     const partnerId = applyData.partner.id;
     const referralCode = applyData.partner.referralCode;
 
-    // 2. Login before approval should be forbidden
-    const loginPendingRes = await app.handle(
+    // 2. Passwordless login must be rejected (400)
+    const passwordlessRes = await app.handle(
       new Request('http://localhost/api/v1/partners/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: '+919988776655' }),
+      })
+    );
+    expect(passwordlessRes.status).toBe(400);
+
+    // 2b. Login before approval should be forbidden
+    const loginPendingRes = await app.handle(
+      new Request('http://localhost/api/v1/partners/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: '+919988776655', password: 'MohitPassword@123' }),
       })
     );
     expect(loginPendingRes.status).toBe(403);
@@ -59,12 +70,12 @@ describe('Phase 2 API Endpoints: Partner & Admin Governance', () => {
     );
     expect(approveRes.status).toBe(200);
 
-    // 4. Login after approval succeeds
+    // 4. Login after approval succeeds with password
     const loginActiveRes = await app.handle(
       new Request('http://localhost/api/v1/partners/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: '+919988776655' }),
+        body: JSON.stringify({ phone: '+919988776655', password: 'MohitPassword@123' }),
       })
     );
     expect(loginActiveRes.status).toBe(200);

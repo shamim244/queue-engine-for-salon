@@ -395,23 +395,24 @@ export const loyaltyRepo = {
     if (isMySqlConnected) {
       try {
         const db = getDb();
-        const [cardStats]: any = await db.query(
-          `SELECT COUNT(*) as total_cards, SUM(current_stamps) as total_stamps 
-           FROM loyalty_cards WHERE salon_id = ?`,
-          [salonId]
-        );
+        const [[cardStats], [voucherStats]]: any = await Promise.all([
+          db.query(
+            `SELECT COUNT(*) as total_cards, SUM(current_stamps) as total_stamps 
+             FROM loyalty_cards WHERE salon_id = ?`,
+            [salonId]
+          ),
+          db.query(
+            `SELECT 
+              SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) as active_vouchers,
+              SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END) as redeemed_vouchers
+             FROM loyalty_vouchers WHERE salon_id = ?`,
+            [salonId]
+          ),
+        ]);
         if (cardStats && cardStats.length > 0) {
           totalCards = Number(cardStats[0].total_cards || 0);
           totalStamps = Number(cardStats[0].total_stamps || 0);
         }
-
-        const [voucherStats]: any = await db.query(
-          `SELECT 
-            SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) as active_vouchers,
-            SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END) as redeemed_vouchers
-           FROM loyalty_vouchers WHERE salon_id = ?`,
-          [salonId]
-        );
         if (voucherStats && voucherStats.length > 0) {
           activeVouchers = Number(voucherStats[0].active_vouchers || 0);
           redeemedVouchers = Number(voucherStats[0].redeemed_vouchers || 0);
@@ -447,21 +448,22 @@ export const loyaltyRepo = {
     if (isMySqlConnected) {
       try {
         const db = getDb();
-        const [cardStats]: any = await db.query(
-          `SELECT COUNT(*) as total_cards, SUM(total_lifetime_stamps) as total_stamps 
-           FROM loyalty_cards`
-        );
+        const [[cardStats], [voucherStats]]: any = await Promise.all([
+          db.query(
+            `SELECT COUNT(*) as total_cards, SUM(total_lifetime_stamps) as total_stamps 
+             FROM loyalty_cards`
+          ),
+          db.query(
+            `SELECT 
+              SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) as active_vouchers,
+              SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END) as redeemed_vouchers
+             FROM loyalty_vouchers`
+          ),
+        ]);
         if (cardStats && cardStats.length > 0) {
           totalCards = Number(cardStats[0].total_cards || 0);
           totalStamps = Number(cardStats[0].total_stamps || 0);
         }
-
-        const [voucherStats]: any = await db.query(
-          `SELECT 
-            SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) as active_vouchers,
-            SUM(CASE WHEN status = 'REDEEMED' THEN 1 ELSE 0 END) as redeemed_vouchers
-           FROM loyalty_vouchers`
-        );
         if (voucherStats && voucherStats.length > 0) {
           activeVouchers = Number(voucherStats[0].active_vouchers || 0);
           redeemedVouchers = Number(voucherStats[0].redeemed_vouchers || 0);

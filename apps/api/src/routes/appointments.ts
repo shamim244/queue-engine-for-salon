@@ -660,7 +660,7 @@ export const appointmentRoutes = new Elysia()
         }
 
         // Anti-Replay: Ensure paymentId is not reused by another appointment
-        const salonAppts = await repository.getAppointments(appt.salonId);
+        const salonAppts = await repository.getAppointments({ salonId: appt.salonId });
         const isReused = salonAppts.some(
           (a) => a.id !== appt.id && a.gatewayPaymentId === cleanPaymentId && a.status !== 'CANCELLED' && a.status !== 'EXPIRED'
         );
@@ -753,18 +753,66 @@ export const appointmentRoutes = new Elysia()
     }
   })
 
-  // 4. Get Appointment by ID
-  .get('/api/v1/appointments/:id', async ({ params, set }) => {
+  // 4. Get Appointment by ID (Masks PII and strips private salon fields for unauthenticated callers)
+  .get('/api/v1/appointments/:id', async ({ params, headers, cookie, set }) => {
     const appt = await repository.getAppointmentById(params.id);
     if (!appt) {
       set.status = 404;
       return { success: false, error: 'Appointment not found' };
     }
-    const salon = await repository.getSalonById(appt.salonId);
+    const [salon, auth] = await Promise.all([
+      repository.getSalonById(appt.salonId),
+      resolveOptionalAuth(
+        headers as Record<string, string | undefined>,
+        cookie as Record<string, { value?: unknown }>
+      ),
+    ]);
+
+    const isOwnerCustomer =
+      auth?.role === 'CUSTOMER' &&
+      normalizePhoneLast10(auth.phone).length >= 10 &&
+      normalizePhoneLast10(auth.phone) === normalizePhoneLast10(appt.customerPhone);
+    const isPrivileged = Boolean(
+      auth &&
+        (auth.role === 'SUPER_ADMIN' ||
+          isOwnerCustomer ||
+          isAuthorizedSalonStaff(auth, appt.salonId, salon))
+    );
+
+    if (isPrivileged) {
+      const safeSalon = salon ? ({ ...salon } as Salon & { passwordHash?: unknown }) : null;
+      if (safeSalon) delete safeSalon.passwordHash;
+      return {
+        success: true,
+        appointment: appt,
+        salon: safeSalon,
+      };
+    }
+
+    let publicSalon: Salon | null = null;
+    if (salon) {
+      const copy = { ...salon } as Salon & { ownerId?: unknown; passwordHash?: unknown };
+      delete copy.ownerId;
+      delete copy.passwordHash;
+      delete copy.upiPaymentId;
+      delete copy.email;
+      delete copy.wifiPassword;
+      if (Array.isArray(salon.stylists)) {
+        copy.stylists = salon.stylists.map(({ phone: _phone, ...stylist }) => ({
+          ...stylist,
+          phone: '',
+        }));
+      }
+      publicSalon = copy;
+    }
+
     return {
       success: true,
-      appointment: appt,
-      salon,
+      appointment: {
+        ...appt,
+        customerPhone: maskPhoneNumber(appt.customerPhone),
+      },
+      salon: publicSalon,
     };
   })
 

@@ -281,12 +281,26 @@ export class UniquenessService {
     if (isMySqlConnected) {
       try {
         const db = getDb();
+        // Run all 7 independent namespace collision checks in parallel
+        const [
+          [partnerRows],
+          [couponRows],
+          [salonRows],
+          [orgRows],
+          [stylistRows],
+          [userRows],
+          [refRows],
+        ]: any = await Promise.all([
+          db.query('SELECT id, referral_code FROM partners WHERE UPPER(referral_code) = ? LIMIT 1', [code]),
+          db.query('SELECT id, code FROM coupons WHERE UPPER(code) = ? LIMIT 1', [code]),
+          db.query('SELECT id, slug FROM salons WHERE UPPER(slug) = ? OR UPPER(CONCAT("REF_", slug)) = ? LIMIT 1', [code, code]),
+          db.query('SELECT id, slug FROM organizations WHERE UPPER(slug) = ? OR UPPER(CONCAT("REF_", slug)) = ? LIMIT 1', [code, code]),
+          db.query('SELECT id, username FROM stylists WHERE UPPER(username) = ? LIMIT 1', [code]),
+          db.query('SELECT id, username, role FROM users WHERE UPPER(username) = ? LIMIT 1', [code]),
+          db.query('SELECT id, referrer_code FROM referral_attributions WHERE UPPER(referrer_code) = ? OR UPPER(CONCAT("REF_", referrer_phone)) = ? LIMIT 1', [code, code]),
+        ]);
 
-        // A. Check Partner referral codes
-        const [partnerRows]: any = await db.query(
-          'SELECT id, referral_code FROM partners WHERE UPPER(referral_code) = ? LIMIT 1',
-          [code]
-        );
+        // A. Partner referral codes
         if (partnerRows && partnerRows.length > 0) {
           const matched = partnerRows[0];
           if (!excludePartnerId || matched.id !== excludePartnerId) {
@@ -300,11 +314,7 @@ export class UniquenessService {
           }
         }
 
-        // B. Check Coupons & Promo codes
-        const [couponRows]: any = await db.query(
-          'SELECT id, code FROM coupons WHERE UPPER(code) = ? LIMIT 1',
-          [code]
-        );
+        // B. Coupons & Promo codes
         if (couponRows && couponRows.length > 0) {
           return {
             available: false,
@@ -315,11 +325,7 @@ export class UniquenessService {
           };
         }
 
-        // C. Check Salons & Organizations (B2B Salon Referrals & Handles)
-        const [salonRows]: any = await db.query(
-          'SELECT id, slug FROM salons WHERE UPPER(slug) = ? OR UPPER(CONCAT("REF_", slug)) = ? LIMIT 1',
-          [code, code]
-        );
+        // C. Salons & Organizations (B2B Salon Referrals & Handles)
         if (salonRows && salonRows.length > 0) {
           return {
             available: false,
@@ -330,10 +336,6 @@ export class UniquenessService {
           };
         }
 
-        const [orgRows]: any = await db.query(
-          'SELECT id, slug FROM organizations WHERE UPPER(slug) = ? OR UPPER(CONCAT("REF_", slug)) = ? LIMIT 1',
-          [code, code]
-        );
         if (orgRows && orgRows.length > 0) {
           return {
             available: false,
@@ -344,11 +346,7 @@ export class UniquenessService {
           };
         }
 
-        // D. Check Staff / Stylists
-        const [stylistRows]: any = await db.query(
-          'SELECT id, username FROM stylists WHERE UPPER(username) = ? LIMIT 1',
-          [code]
-        );
+        // D. Staff / Stylists
         if (stylistRows && stylistRows.length > 0) {
           return {
             available: false,
@@ -359,11 +357,7 @@ export class UniquenessService {
           };
         }
 
-        // E. Check Users (Salon Owners, Staff, Admins)
-        const [userRows]: any = await db.query(
-          'SELECT id, username, role FROM users WHERE UPPER(username) = ? LIMIT 1',
-          [code]
-        );
+        // E. Users (Salon Owners, Staff, Admins)
         if (userRows && userRows.length > 0) {
           const u = userRows[0];
           const isStaff = u.role === 'STAFF' || u.role === 'STYLIST';
@@ -376,11 +370,7 @@ export class UniquenessService {
           };
         }
 
-        // F. Check Consumer Referral codes
-        const [refRows]: any = await db.query(
-          'SELECT id, referrer_code FROM referral_attributions WHERE UPPER(referrer_code) = ? OR UPPER(CONCAT("REF_", referrer_phone)) = ? LIMIT 1',
-          [code, code]
-        );
+        // F. Consumer Referral codes
         if (refRows && refRows.length > 0) {
           return {
             available: false,

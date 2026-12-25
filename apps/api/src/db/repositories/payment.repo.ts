@@ -367,6 +367,9 @@ export const paymentRepo = {
     organizationId?: string;
     limit?: number;
   }): Promise<PaymentOrder[]> {
+    const rawLimit = options?.limit !== undefined ? Math.trunc(Number(options.limit)) : 100;
+    const safeLimit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, rawLimit)) : 100;
+
     if (isMySqlConnected) {
       try {
         const db = getDb();
@@ -387,10 +390,10 @@ export const paymentRepo = {
         }
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-        const limitClause = options?.limit ? `LIMIT ${Number(options.limit)}` : 'LIMIT 100';
+        params.push(safeLimit);
 
         const [rows] = await db.query<any[]>(
-          `SELECT * FROM payment_orders ${whereClause} ORDER BY created_at DESC ${limitClause}`,
+          `SELECT * FROM payment_orders ${whereClause} ORDER BY created_at DESC LIMIT ?`,
           params
         );
         if (rows) {
@@ -416,10 +419,7 @@ export const paymentRepo = {
       list = list.filter((o) => o.organizationId === options.organizationId);
     }
     list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    if (options?.limit) {
-      list = list.slice(0, options.limit);
-    }
-    return list;
+    return list.slice(0, safeLimit);
   },
 
   async submitManualPayment(

@@ -3,6 +3,32 @@ import { paymentService } from '../payment/payment.service';
 import { paymentRepo } from '../db/repositories/payment.repo';
 import { organizationRepo } from '../db/repositories/organization.repo';
 import { requireAuthRole } from '../security/route-auth';
+import type { PaymentGatewaySettings, PaymentOrder } from '../engine/types';
+
+function sanitizeGatewayConfig(settings: PaymentGatewaySettings) {
+  const { razorpayKeySecret, ...safe } = settings;
+  const secret = typeof razorpayKeySecret === 'string' ? razorpayKeySecret : '';
+  return {
+    ...safe,
+    hasRazorpayKeySecret: secret.length > 0,
+    razorpayKeySecretMasked:
+      secret.length > 4 ? `****${secret.slice(-4)}` : secret.length > 0 ? '****' : null,
+  };
+}
+
+async function enrichOrdersWithOrgNames(orders: PaymentOrder[], fallbackName: string) {
+  const orgIds = Array.from(
+    new Set(orders.map((o) => o.organizationId).filter(Boolean) as string[])
+  );
+  const orgEntries = await Promise.all(
+    orgIds.map(async (id) => [id, await organizationRepo.getOrganizationById(id)] as const)
+  );
+  const orgMap = new Map(orgEntries);
+  return orders.map((o) => ({
+    ...o,
+    organizationName: (o.organizationId && orgMap.get(o.organizationId)?.name) || fallbackName,
+  }));
+}
 
 export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
   .onBeforeHandle(async ({ request, headers, cookie, set }) => {
@@ -143,7 +169,7 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
     const config = await paymentRepo.getGatewaySettings();
     return {
       success: true,
-      config,
+      config: sanitizeGatewayConfig(config),
     };
   })
 
@@ -155,7 +181,7 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
         const updated = await paymentRepo.updateGatewaySettings(body as any);
         return {
           success: true,
-          config: updated,
+          config: sanitizeGatewayConfig(updated),
           message: 'Payment gateway configuration updated successfully.',
         };
       } catch (err: any) {
@@ -183,19 +209,7 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
   // 7. Admin: Get Pending Approval Orders
   .get('/admin/pending', async () => {
     const orders = await paymentRepo.getPendingApprovalOrders();
-    const enriched = await Promise.all(
-      orders.map(async (o) => {
-        let orgName = 'Unknown Salon';
-        if (o.organizationId) {
-          const org = await organizationRepo.getOrganizationById(o.organizationId);
-          if (org) orgName = org.name;
-        }
-        return {
-          ...o,
-          organizationName: orgName,
-        };
-      })
-    );
+    const enriched = await enrichOrdersWithOrgNames(orders, 'Unknown Salon');
     return {
       success: true,
       orders: enriched,
@@ -211,19 +225,7 @@ export const paymentRoutes = new Elysia({ prefix: '/api/payments' })
         provider: query.provider,
         limit: query.limit ? Number(query.limit) : 100,
       });
-      const enriched = await Promise.all(
-        orders.map(async (o) => {
-          let orgName = 'Direct Consumer / Global';
-          if (o.organizationId) {
-            const org = await organizationRepo.getOrganizationById(o.organizationId);
-            if (org) orgName = org.name;
-          }
-          return {
-            ...o,
-            organizationName: orgName,
-          };
-        })
-      );
+      const enriched = await enrichOrdersWithOrgNames(orders, 'Direct Consumer / Global');
       return {
         success: true,
         orders: enriched,
