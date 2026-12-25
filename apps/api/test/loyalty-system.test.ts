@@ -5,6 +5,7 @@ import { salonRepo } from "../src/db/repositories/salon.repo";
 import { repository } from "../src/db/repository";
 import { couponService } from "../src/coupon/coupon.service";
 import { queueEngine } from "../src/engine/queue-engine";
+import { authService } from "../src/auth/auth-service";
 import { app } from "../index";
 import { memoryStore } from "../src/db/repositories/store";
 
@@ -565,10 +566,21 @@ describe("Deterministic Multi-Tenant Milestone Loyalty Engine", () => {
     const redeemed = await loyaltyRepo.getVoucherByCode("REW_ALPHAGRO_APPT1", salonA.id);
     expect(redeemed?.status).toBe("REDEEMED");
 
-    // Complete the appointment -> must award 0 stamps
+    // Complete the appointment -> must award 0 stamps (authorized salon staff)
+    if (!(await authService.getUserByUsername("alpha_loyalty_staff"))) {
+      await authService.createUser({
+        username: "alpha_loyalty_staff",
+        password: "Password@123",
+        fullName: "Alpha Loyalty Staff",
+        role: "STAFF",
+        salonId: salonA.id,
+      });
+    }
+    const alphaAuth = await authService.authenticateUser("alpha_loyalty_staff", "Password@123");
     const completeRes = await app.handle(
       new Request(`http://localhost/api/v1/appointments/${initJson.appointmentId}/complete`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${alphaAuth?.session?.token}` },
       })
     );
     expect(completeRes.status).toBe(200);

@@ -757,7 +757,10 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
       const badConfirmed = await app.handle(
         new Request(`http://localhost/api/v1/appointments/${appt.id}/seat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
           body: JSON.stringify({ stylistId }),
         })
       );
@@ -791,7 +794,10 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
       const conflictRes = await app.handle(
         new Request(`http://localhost/api/v1/appointments/${appt.id}/seat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
           body: JSON.stringify({ stylistId }),
         })
       );
@@ -802,7 +808,10 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
       const okSeat = await app.handle(
         new Request(`http://localhost/api/v1/appointments/${appt.id}/seat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
           body: JSON.stringify({ stylistId }),
         })
       );
@@ -811,7 +820,10 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
       const repeatSeat = await app.handle(
         new Request(`http://localhost/api/v1/appointments/${appt.id}/seat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
           body: JSON.stringify({ stylistId }),
         })
       );

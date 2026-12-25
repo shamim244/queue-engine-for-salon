@@ -6,9 +6,14 @@ import { websocketHub } from '../websocket/hub';
 import { notificationService } from '../notifications/whatsapp';
 import { runDailySettlement } from '../worker/payout-worker';
 import { validateAppointmentTransition } from '../engine/state-machine';
-import { requireAuthRole } from '../security/route-auth';
+import { authService, type AuthenticatedUser } from '../auth/auth-service';
+import {
+  extractSessionToken,
+  isAuthorizedSalonStaff,
+  requireAuthRole,
+} from '../security/route-auth';
 import { DEFAULT_TIMEZONE, getSalonNow, parseSalonDateTimeToUtc } from '../utils/timezone';
-import type { Appointment, AppointmentStatus, PayoutStatus } from '../engine/types';
+import type { Appointment, AppointmentStatus, PayoutStatus, Salon } from '../engine/types';
 
 function addMinutesToTime(timeStr: string, minutes: number): string {
   const parts = timeStr.split(':').map((p) => parseInt(p, 10));
@@ -16,6 +21,81 @@ function addMinutesToTime(timeStr: string, minutes: number): string {
   const newH = Math.floor(total / 60) % 24;
   const newM = total % 60;
   return `${String(newH).padStart(2, '0')}:${String(newM).padStart(2, '0')}`;
+}
+
+function maskPhoneNumber(phone?: string | null): string {
+  if (!phone || typeof phone !== 'string') return '';
+  const trimmed = phone.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 4) return '*'.repeat(trimmed.length);
+  return `${'*'.repeat(trimmed.length - 4)}${trimmed.slice(-4)}`;
+}
+
+async function resolveOptionalAuth(
+  headers: Record<string, string | undefined>,
+  cookie?: Record<string, { value?: unknown }>
+): Promise<AuthenticatedUser | null> {
+  const token = extractSessionToken(headers, cookie);
+  if (!token) return null;
+  return await authService.validateSession(token);
+}
+
+async function authorizeSalonPolicyRoute(
+  slug: string,
+  headers: Record<string, string | undefined>,
+  cookie: Record<string, { value?: unknown }> | undefined,
+  set: { status?: number | string }
+): Promise<{ ok: true; user: AuthenticatedUser; salon: Salon } | { ok: false; body: unknown }> {
+  const guard = await requireAuthRole(headers, cookie, set, [
+    'SALON_OWNER',
+    'BRANCH_MANAGER',
+    'SUPER_ADMIN',
+  ]);
+  if (!guard.ok) return { ok: false, body: guard.body };
+
+  const salon = await repository.getSalonBySlug(slug);
+  if (!salon) {
+    set.status = 404;
+    return { ok: false, body: { success: false, error: 'Salon not found' } };
+  }
+
+  if (!isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
+    set.status = 403;
+    return { ok: false, body: { success: false, error: 'Forbidden: Cross-tenant access denied' } };
+  }
+
+  return { ok: true, user: guard.user, salon };
+}
+
+async function authorizeAppointmentStaffRoute(
+  appointmentId: string,
+  headers: Record<string, string | undefined>,
+  cookie: Record<string, { value?: unknown }> | undefined,
+  set: { status?: number | string }
+): Promise<
+  { ok: true; user: AuthenticatedUser; appt: Appointment; salon: Salon | null } | { ok: false; body: unknown }
+> {
+  const guard = await requireAuthRole(headers, cookie, set, [
+    'STAFF',
+    'SALON_OWNER',
+    'BRANCH_MANAGER',
+    'SUPER_ADMIN',
+  ]);
+  if (!guard.ok) return { ok: false, body: guard.body };
+
+  const appt = await repository.getAppointmentById(appointmentId);
+  if (!appt) {
+    set.status = 404;
+    return { ok: false, body: { success: false, error: 'Appointment not found' } };
+  }
+
+  const salon = await repository.getSalonById(appt.salonId).catch(() => null);
+  if (!isAuthorizedSalonStaff(guard.user, appt.salonId, salon)) {
+    set.status = 403;
+    return { ok: false, body: { success: false, error: 'Forbidden: Cross-tenant access denied' } };
+  }
+
+  return { ok: true, user: guard.user, appt, salon };
 }
 
 export const appointmentRoutes = new Elysia()
@@ -114,14 +194,16 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 1a-2. Update Salon Appointment Booking Policy (Admin / Salon Owner)
-  .put('/api/v1/salons/:slug/appointments/policy', async ({ params, body, set }) => {
-    const salon = await repository.getSalonBySlug(params.slug);
-    if (!salon) {
-      set.status = 404;
-      return { success: false, error: 'Salon not found' };
-    }
+  .put('/api/v1/salons/:slug/appointments/policy', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyRoute(
+      params.slug,
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set
+    );
+    if (!auth.ok) return auth.body;
 
-    const updatedPolicy = await repository.updateSalonAppointmentPolicy(salon.id, body as any);
+    const updatedPolicy = await repository.updateSalonAppointmentPolicy(auth.salon.id, body as any);
     return {
       success: true,
       message: 'Appointment booking policy updated successfully',
@@ -130,14 +212,16 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 1a-3. Reset Salon Appointment Booking Policy to Platform Default
-  .post('/api/v1/salons/:slug/appointments/policy/reset', async ({ params, set }) => {
-    const salon = await repository.getSalonBySlug(params.slug);
-    if (!salon) {
-      set.status = 404;
-      return { success: false, error: 'Salon not found' };
-    }
+  .post('/api/v1/salons/:slug/appointments/policy/reset', async ({ params, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyRoute(
+      params.slug,
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set
+    );
+    if (!auth.ok) return auth.body;
 
-    const defaultPolicy = await repository.resetSalonAppointmentPolicy(salon.id);
+    const defaultPolicy = await repository.resetSalonAppointmentPolicy(auth.salon.id);
     return {
       success: true,
       message: 'Salon policy reset to platform defaults successfully',
@@ -145,8 +229,8 @@ export const appointmentRoutes = new Elysia()
     };
   })
 
-  // 1b. Get Salon Appointments List (for Owner/Dashboard)
-  .get('/api/v1/salons/:slug/appointments', async ({ params, query, set }) => {
+  // 1b. Get Salon Appointments List (for Owner/Dashboard; masks customerPhone for unauthorized callers)
+  .get('/api/v1/salons/:slug/appointments', async ({ params, query, headers, cookie, set }) => {
     const salon = await repository.getSalonBySlug(params.slug);
     if (!salon) {
       set.status = 404;
@@ -164,10 +248,22 @@ export const appointmentRoutes = new Elysia()
       stylistId,
     });
 
+    const auth = await resolveOptionalAuth(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>
+    );
+    const canViewPii = isAuthorizedSalonStaff(auth, salon.id, salon);
+    const sanitizedAppointments = canViewPii
+      ? appointments
+      : appointments.map((appt) => ({
+          ...appt,
+          customerPhone: maskPhoneNumber(appt.customerPhone),
+        }));
+
     return {
       success: true,
-      count: appointments.length,
-      appointments,
+      count: sanitizedAppointments.length,
+      appointments: sanitizedAppointments,
     };
   })
 
@@ -730,14 +826,18 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 6b. Seat Appointment in Chair (Start Service)
-  .post('/api/v1/appointments/:id/seat', async ({ params, body, set }) => {
+  .post('/api/v1/appointments/:id/seat', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeAppointmentStaffRoute(
+      params.id,
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set
+    );
+    if (!auth.ok) return auth.body;
+
     try {
       const { stylistId } = (body as any) || {};
-      const appt = await repository.getAppointmentById(params.id);
-      if (!appt) {
-        set.status = 404;
-        return { success: false, error: 'Appointment not found' };
-      }
+      const { appt, salon } = auth;
 
       if (appt.status === 'IN_CHAIR') {
         set.status = 400;
@@ -754,7 +854,6 @@ export const appointmentRoutes = new Elysia()
       }
 
       const targetStylistId = stylistId !== undefined ? stylistId : appt.stylistId;
-      const salon = await repository.getSalonById(appt.salonId).catch(() => null);
 
       if (targetStylistId && salon?.stylists && !salon.stylists.some((s) => s.id === targetStylistId)) {
         set.status = 400;
@@ -879,13 +978,17 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 8. Staff 1-Tap No-Show
-  .post('/api/v1/appointments/:id/no-show', async ({ params, set }) => {
+  .post('/api/v1/appointments/:id/no-show', async ({ params, headers, cookie, set }) => {
+    const auth = await authorizeAppointmentStaffRoute(
+      params.id,
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set
+    );
+    if (!auth.ok) return auth.body;
+
     try {
-      const appt = await repository.getAppointmentById(params.id);
-      if (!appt) {
-        set.status = 404;
-        return { success: false, error: 'Appointment not found' };
-      }
+      const { appt, salon } = auth;
 
       const updated = await repository.updateAppointment(params.id, {
         status: 'NO_SHOW',
@@ -894,11 +997,15 @@ export const appointmentRoutes = new Elysia()
 
       await queueEngine.recalculateQueue(appt.salonId);
 
-      websocketHub.broadcastToSalon(appt.salonId, {
-        type: 'QUEUE_UPDATED',
-        salonId: appt.salonId,
-        timestamp: new Date().toISOString(),
-      });
+      websocketHub.broadcastToSalon(
+        appt.salonId,
+        {
+          type: 'QUEUE_UPDATED',
+          salonId: appt.salonId,
+          timestamp: new Date().toISOString(),
+        },
+        salon?.slug
+      );
 
       return { success: true, appointment: updated };
     } catch (err: any) {
@@ -908,13 +1015,17 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 9. Mark Completed
-  .post('/api/v1/appointments/:id/complete', async ({ params, set }) => {
+  .post('/api/v1/appointments/:id/complete', async ({ params, headers, cookie, set }) => {
+    const auth = await authorizeAppointmentStaffRoute(
+      params.id,
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set
+    );
+    if (!auth.ok) return auth.body;
+
     try {
-      const appt = await repository.getAppointmentById(params.id);
-      if (!appt) {
-        set.status = 404;
-        return { success: false, error: 'Appointment not found' };
-      }
+      const { appt, salon } = auth;
 
       const wasCompleted = appt.status === 'COMPLETED';
       const updated = await repository.updateAppointment(params.id, {
@@ -966,7 +1077,6 @@ export const appointmentRoutes = new Elysia()
 
       await queueEngine.recalculateQueue(appt.salonId);
 
-      const salon = await repository.getSalonById(appt.salonId).catch(() => null);
       websocketHub.broadcastToSalon(
         appt.salonId,
         {

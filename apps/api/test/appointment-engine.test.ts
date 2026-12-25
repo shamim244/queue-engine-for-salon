@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { app } from '../index';
 import { repository, seedDemoData } from '../src/db/repository';
+import { authService } from '../src/auth/auth-service';
 import { queueEngine } from '../src/engine/queue-engine';
 import { calculateWaitTimes } from '../src/engine/wait-time';
 import { runDailySettlement, calculatePayoutSplit } from '../src/worker/payout-worker';
@@ -9,13 +10,20 @@ import type { Appointment, QueueTicket, Stylist } from '../src/engine/types';
 describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payout Engine', () => {
   const salonSlug = 'ramesh-barber';
   let salonId: string;
+  let ownerToken = '';
+  let staffToken = '';
 
   beforeEach(async () => {
     seedDemoData();
+    await authService.seedDefaultUsers();
     const salon = await repository.getSalonBySlug(salonSlug);
     if (salon) {
       salonId = salon.id;
     }
+    const ownerAuth = await authService.authenticateUser('owner', 'Owner@123');
+    ownerToken = ownerAuth?.session?.token || '';
+    const staffAuth = await authService.authenticateUser('ramesh', 'Ramesh@123');
+    staffToken = staffAuth?.session?.token || '';
   });
 
   describe('1. Slot Generation & Double-Booking Prevention', () => {
@@ -344,7 +352,10 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const seatRes = await app.handle(
         new Request(`http://localhost/api/v1/appointments/${apptId}/seat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
           body: JSON.stringify({ stylistId: salon!.stylists[0].id }),
         })
       );
@@ -359,7 +370,10 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const badSeatRes = await app.handle(
         new Request(`http://localhost/api/v1/appointments/${apptId}/seat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffToken}`,
+          },
         })
       );
       expect(badSeatRes.status).toBe(400);
@@ -708,7 +722,10 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const putRes = await app.handle(
         new Request(`http://localhost/api/v1/salons/${salonSlug}/appointments/policy`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ownerToken}`,
+          },
           body: JSON.stringify({
             policyType: 'PERCENTAGE',
             percentage: 40,
@@ -793,7 +810,10 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       await app.handle(
         new Request(`http://localhost/api/v1/salons/${salonSlug}/appointments/policy`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ownerToken}`,
+          },
           body: JSON.stringify({ policyType: 'FREE', enabled: true }),
         })
       );
@@ -830,7 +850,10 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const putRes = await app.handle(
         new Request(`http://localhost/api/v1/salons/${salonSlug}/appointments/policy`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ownerToken}`,
+          },
           body: JSON.stringify({
             policyType: 'FREE',
             enabled: true,
@@ -871,7 +894,10 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const putRes = await app.handle(
         new Request(`http://localhost/api/v1/salons/${salonSlug}/appointments/policy`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ownerToken}`,
+          },
           body: JSON.stringify({
             enabled: false,
           }),
@@ -917,6 +943,7 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const resetRes = await app.handle(
         new Request(`http://localhost/api/v1/salons/${salonSlug}/appointments/policy/reset`, {
           method: 'POST',
+          headers: { Authorization: `Bearer ${ownerToken}` },
         })
       );
 
