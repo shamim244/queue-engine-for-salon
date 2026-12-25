@@ -168,24 +168,22 @@ describe("Partner Portal Frontend Verification", () => {
     expect(html).toContain("Partner Attribution Active");
   });
 
-  it("renders PartnerLayout enterprise sidebar, 3-line hamburger menu, and profile button", () => {
+  it("fails closed on unauthenticated SSR PartnerLayout without leaking sidebar chrome", () => {
     const html = renderToString(
       <PartnerLayout>
         <div id="test-child-content">Child Dashboard Content</div>
       </PartnerLayout>
     );
 
-    // Desktop permanent sidebar verification
-    expect(html).toContain("EngineQue");
-    expect(html).toContain("Growth &amp; Affiliate HQ");
-    expect(html).toContain("Available Balance");
-    expect(html).toContain("Assisted Onboard");
-    expect(html).toContain("Pitch Kit CMS");
-
-    // Mobile navbar verification
-    expect(html).toContain("Open partner navigation menu"); // 3-line hamburger aria-label
-    expect(html).toContain("Profile &amp; Bank Settings"); // Mobile profile button title
-    expect(html).toContain("test-child-content");
+    expect(html).toContain("Verifying session...");
+    expect(html).not.toContain("EngineQue");
+    expect(html).not.toContain("Growth &amp; Affiliate HQ");
+    expect(html).not.toContain("Available Balance");
+    expect(html).not.toContain("Assisted Onboard");
+    expect(html).not.toContain("Pitch Kit CMS");
+    expect(html).not.toContain("Open partner navigation menu");
+    expect(html).not.toContain("Profile &amp; Bank Settings");
+    expect(html).not.toContain("test-child-content");
   });
 
   it("renders /partner/profile with verified Indian banking form and registered identity cards", () => {

@@ -45,11 +45,11 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 
-function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
+function OwnerShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { user, salon, setSelectedSalon, logout, demoLogin } = useAuth();
+  const { user, salon, setSelectedSalon, logout } = useAuth();
 
   const [salonsList, setSalonsList] = useState<Salon[]>([]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -70,8 +70,6 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
     router.push("/salon/login");
   };
 
-  const isLoginPage = pathname?.includes("/login");
-
   // Close mobile drawer on route change
   useEffect(() => {
     setIsMobileMenuOpen(false);
@@ -79,7 +77,6 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
 
   // Handle Escape key to close mobile drawer
   useEffect(() => {
-    if (isLoginPage) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setIsMobileMenuOpen(false);
     };
@@ -93,11 +90,10 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "";
     };
-  }, [isMobileMenuOpen, isLoginPage]);
+  }, [isMobileMenuOpen]);
 
   // Fetch available salons for the multi-branch dropdown
   useEffect(() => {
-    if (isLoginPage) return;
     api.salons.getAll().then((data) => {
       setSalonsList(data || []);
       const paramSlug = searchParams.get("salon");
@@ -108,12 +104,7 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
         setSelectedSalon(data[0]);
       }
     });
-  }, [searchParams, salon, setSelectedSalon, isLoginPage]);
-
-  // If on owner login page, bypass layout shell and AuthGuard to avoid redirect conflict
-  if (isLoginPage) {
-    return <>{children}</>;
-  }
+  }, [searchParams, salon, setSelectedSalon]);
 
   const currentSlug = salon?.slug || "ramesh-barber";
 
@@ -457,24 +448,30 @@ function OwnerLayoutContent({ children }: { children: React.ReactNode }) {
 
       {/* 4. Main Content Area */}
       <main className="flex-1 overflow-y-auto p-4 sm:p-8 max-w-7xl">
-        <AuthGuard requiredRole={["SUPER_ADMIN", "SALON_OWNER"]}>
-          {children}
-        </AuthGuard>
+        {children}
       </main>
     </div>
   );
 }
 
 export default function OwnerLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  // Bypass layout shell and AuthGuard on login route to avoid redirect conflict
+  if (pathname?.includes("/login")) {
+    return <>{children}</>;
+  }
+
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-sm">
-          Loading Salon Hub...
-        </div>
-      }
-    >
-      <OwnerLayoutContent>{children}</OwnerLayoutContent>
-    </Suspense>
+    <AuthGuard requiredRole={["SUPER_ADMIN", "SALON_OWNER"]}>
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-sm">
+            Loading Salon Hub...
+          </div>
+        }
+      >
+        <OwnerShell>{children}</OwnerShell>
+      </Suspense>
+    </AuthGuard>
   );
 }

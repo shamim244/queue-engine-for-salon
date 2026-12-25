@@ -6,7 +6,6 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   partnerApi,
   getStoredPartnerToken,
-  getStoredPartner,
 } from "@/lib/partner-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -39,6 +38,7 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
   // Skip auth layout on public pages: /partner/join and /partner/login
   const isPublicPage = pathname === "/partner/join" || pathname === "/partner/login";
 
+  const [authState, setAuthState] = useState<"checking" | "authenticated" | "denied">("checking");
   const [partner, setPartner] = useState<any>(null);
   const [wallet, setWallet] = useState<any>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -46,32 +46,64 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const fetchPartnerData = async () => {
-    try {
-      const res = await partnerApi.getMe();
-      if (res.success) {
-        setPartner(res.partner);
-        setWallet(res.wallet);
-      }
-      const notifRes = await partnerApi.getNotifications();
-      if (notifRes.success) {
-        setNotifications(notifRes.notifications);
-      }
-    } catch {
-      // Fallback to stored partner
-      const stored = getStoredPartner();
-      if (stored) setPartner(stored);
-    }
-  };
-
   useEffect(() => {
     if (isPublicPage) return;
+    let cancelled = false;
+
     const token = getStoredPartnerToken();
     if (!token) {
+      setPartner(null);
+      setWallet(null);
+      setNotifications([]);
+      setAuthState("denied");
       router.push("/partner/login");
       return;
     }
-    fetchPartnerData();
+
+    const verifyAndLoad = async () => {
+      try {
+        const res = await partnerApi.getMe();
+        if (cancelled) return;
+        if (!res?.success || !res.partner) {
+          partnerApi.logout();
+          setPartner(null);
+          setWallet(null);
+          setNotifications([]);
+          setAuthState("denied");
+          router.push("/partner/login");
+          return;
+        }
+        setPartner(res.partner);
+        setWallet(res.wallet);
+        setAuthState("authenticated");
+        try {
+          const notifRes = await partnerApi.getNotifications();
+          if (!cancelled && notifRes?.success) {
+            setNotifications(notifRes.notifications || []);
+          }
+        } catch {
+          // Notifications are non-blocking once session is verified
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        if (err?.status === 401 || err?.status === 403) {
+          partnerApi.logout();
+          setPartner(null);
+          setWallet(null);
+          setNotifications([]);
+          setAuthState("denied");
+          router.push("/partner/login");
+          return;
+        }
+        // Fail closed when session cannot be verified without prior authenticated state
+        setAuthState((prev) => (prev === "authenticated" ? prev : "denied"));
+      }
+    };
+
+    verifyAndLoad();
+    return () => {
+      cancelled = true;
+    };
   }, [pathname, isPublicPage, router]);
 
   // Close mobile drawer on route navigation
@@ -82,6 +114,10 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
 
   const handleLogout = () => {
     partnerApi.logout();
+    setPartner(null);
+    setWallet(null);
+    setNotifications([]);
+    setAuthState("denied");
     router.push("/partner/login");
   };
 
@@ -102,6 +138,39 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
 
   if (isPublicPage) {
     return <>{children}</>;
+  }
+
+  // Gate the entire portal shell until session verification succeeds
+  if (authState === "checking") {
+    return (
+      <div
+        className="min-h-screen w-full bg-slate-950 flex items-center justify-center p-6 text-slate-400 text-sm"
+        role="status"
+      >
+        Verifying session...
+      </div>
+    );
+  }
+
+  if (authState === "denied") {
+    return (
+      <div className="min-h-screen w-full bg-slate-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-slate-900/90 p-6 text-center space-y-4 shadow-2xl">
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold text-white">Access Restricted</h1>
+            <p className="text-sm text-slate-400">
+              Please sign in to access this page.
+            </p>
+          </div>
+          <Link
+            href="/partner/login"
+            className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors"
+          >
+            Sign In
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
