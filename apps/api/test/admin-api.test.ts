@@ -193,7 +193,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const patchRes = await app.handle(
       new Request('http://localhost/api/salons/ramesh-barber', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: 'Ramesh Elite Traditional Barber',
           phone: '+91 98765 99999',
@@ -230,6 +230,7 @@ describe('Admin Telemetry, Configuration, and Onboarding API', () => {
     const delRes = await app.handle(
       new Request(`http://localhost/api/salons/${tempSalon.id}`, {
         method: 'DELETE',
+        headers: adminHeaders,
       })
     );
     expect(delRes.status).toBe(200);

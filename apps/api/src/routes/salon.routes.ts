@@ -3,6 +3,7 @@ import { repository } from '../db/repository';
 import { uniquenessService } from '../security/uniqueness.service';
 import { queueEngine } from '../engine/queue-engine';
 import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+import type { AuthenticatedUser } from '../auth/auth-service';
 import {
   DEFAULT_CLOSING_TIME,
   DEFAULT_TIMEZONE,
@@ -11,7 +12,14 @@ import {
   normalizeClosingTime,
   resolveValidTimeZone,
 } from '../utils/timezone';
-import type { Salon } from '../engine/types';
+import type { Salon, SubscriptionTier, UserRole } from '../engine/types';
+
+const SALON_OPERATIONAL_ROLES: UserRole[] = [
+  'STAFF',
+  'SALON_OWNER',
+  'BRANCH_MANAGER',
+  'SUPER_ADMIN',
+];
 
 function buildSalonExpiryPolicyResponse(salon: Salon) {
   const settings = repository.getPlatformSettings();
@@ -38,13 +46,10 @@ async function authorizeSalonPolicyMutation(
   salonIdOrSlug: string,
   headers: any,
   cookie: any,
-  set: any
-): Promise<{ ok: true; user: any; salon: Salon } | { ok: false; body: any }> {
-  const guard = await requireAuthRole(headers, cookie, set, [
-    'SALON_OWNER',
-    'BRANCH_MANAGER',
-    'SUPER_ADMIN',
-  ]);
+  set: any,
+  allowedRoles: UserRole[] = ['SALON_OWNER', 'BRANCH_MANAGER', 'SUPER_ADMIN']
+): Promise<{ ok: true; user: AuthenticatedUser; salon: Salon } | { ok: false; body: any }> {
+  const guard = await requireAuthRole(headers, cookie, set, allowedRoles);
   if (!guard.ok) return { ok: false, body: guard.body };
 
   const existingSalon =
@@ -191,7 +196,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 1.3 Upgrade or Downgrade Organization Tier
-  .post('/organizations/:id/tier', async ({ params, body, set }) => {
+  .post('/organizations/:id/tier', async ({ params, body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!guard.ok) return guard.body;
+
     const rawTier = (body as any).tier;
     const tier: SubscriptionTier = rawTier === 'PRO' || rawTier === 'ENTERPRISE' ? rawTier : 'STARTER';
     const updated = await repository.updateOrganizationTier(params.id, tier);
@@ -211,7 +219,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 1.3.1 Assign Dynamic Subscription Plan to Organization
-  .post('/organizations/:id/plan', async ({ params, body, set }) => {
+  .post('/organizations/:id/plan', async ({ params, body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!guard.ok) return guard.body;
+
     const { planId } = body as any;
     const updated = await repository.updateOrganizationPlan(params.id, planId);
     if (!updated) {
@@ -230,9 +241,12 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 1.4 Add Stylist to Salon (Gated by Tier Limits)
-  .post('/:id/stylists', async ({ params, body, set }) => {
+  .post('/:id/stylists', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+    if (!auth.ok) return auth.body;
+
     try {
-      const stylist = await repository.addStylist(params.id, body as any);
+      const stylist = await repository.addStylist(auth.salon.id, body as any);
       return { success: true, stylist };
     } catch (err: any) {
       set.status = 400;
@@ -357,10 +371,13 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 3. Update Operating Mode (Deprecated compatibility endpoint)
-  .post('/:id/mode', async ({ params, body, set }) => {
+  .post('/:id/mode', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+    if (!auth.ok) return auth.body;
+
     const { mode } = body as { mode?: string };
     if (mode) {
-      await repository.updateSalonOperatingMode(params.id, mode);
+      await repository.updateSalonOperatingMode(auth.salon.id, mode);
     }
     return { success: true, mode: mode || 'STANDARD' };
   }, {
@@ -372,6 +389,9 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   // 3.1 Update Salon Details (Admin / Owner)
   .patch('/:id', async ({ params, body, headers, cookie, set }) => {
     try {
+      const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+      if (!auth.ok) return auth.body;
+
       const b = body as any;
       const mutatesExpiryPolicy =
         b.expiryOverrideEnabled !== undefined ||
@@ -379,19 +399,15 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         b.closingTime !== undefined ||
         b.autoExpireEnabled !== undefined;
 
-      if (mutatesExpiryPolicy) {
-        const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
-        if (!auth.ok) return auth.body;
-      }
-
       if (b.timezone !== undefined && !isValidTimeZone(b.timezone)) {
         set.status = 400;
         return { success: false, message: `Invalid IANA timezone: "${b.timezone}"` };
       }
-      if (b.closingTime !== undefined) {
-        b.closingTime = normalizeClosingTime(b.closingTime);
-      }
-      const salon = await repository.updateSalon(params.id, b);
+      const updates = {
+        ...b,
+        ...(b.closingTime !== undefined ? { closingTime: normalizeClosingTime(b.closingTime) } : {}),
+      };
+      const salon = await repository.updateSalon(auth.salon.id, updates);
       if (!salon) {
         set.status = 404;
         return { success: false, message: 'Salon not found' };
@@ -440,7 +456,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 3.2 Delete / Archive Salon (Admin)
-  .delete('/:id', async ({ params, set }) => {
+  .delete('/:id', async ({ params, headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!guard.ok) return guard.body;
+
     const success = await repository.deleteSalon(params.id);
     if (!success) {
       set.status = 404;
@@ -450,7 +469,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 4. Add Service (Salon Owner)
-  .post('/:id/services', async ({ params, body, set }) => {
+  .post('/:id/services', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+    if (!auth.ok) return auth.body;
+
     try {
       const b = body as {
         name: string;
@@ -463,7 +485,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
       const serviceId = 'srv-' + Math.random().toString(36).substring(2, 9);
       const service = await repository.addService({
         id: serviceId,
-        salonId: params.id,
+        salonId: auth.salon.id,
         name: b.name.trim(),
         basePrice: b.basePrice,
         estimatedDurationMinutes: b.estimatedDurationMinutes,
@@ -488,13 +510,29 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 5. Delete Service (Salon Owner)
-  .delete('/:id/services/:serviceId', async ({ params }) => {
+  .delete('/:id/services/:serviceId', async ({ params, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+    if (!auth.ok) return auth.body;
+
+    if (!auth.salon.services?.some((s) => s.id === params.serviceId)) {
+      set.status = 404;
+      return { success: false, message: 'Service not found' };
+    }
+
     await repository.deleteService(params.serviceId);
     return { success: true };
   })
 
   // 5b. Update Service (Salon Owner)
-  .patch('/:id/services/:serviceId', async ({ params, body }) => {
+  .patch('/:id/services/:serviceId', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(params.id, headers, cookie, set);
+    if (!auth.ok) return auth.body;
+
+    if (!auth.salon.services?.some((s) => s.id === params.serviceId)) {
+      set.status = 404;
+      return { success: false, message: 'Service not found' };
+    }
+
     const b = body as {
       name?: string;
       basePrice?: number;
@@ -521,12 +559,30 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 6. Salon Performance Metrics
-  .get('/:id/metrics', async ({ params }) => {
-    return await repository.getSalonMetrics(params.id);
+  .get('/:id/metrics', async ({ params, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
+    return await repository.getSalonMetrics(auth.salon.id);
   })
 
   // 7.1 Handle Late-Detected Staff Absence & Queue Recovery (Static sub-path first)
-  .post('/:id/staff-leaves/handle-absence', async ({ params, body, set }) => {
+  .post('/:id/staff-leaves/handle-absence', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
     try {
       const b = body as {
         stylistId: string;
@@ -535,7 +591,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         reason?: string;
       };
       const result = await repository.handleStaffAbsenceRecovery({
-        salonId: params.id,
+        salonId: auth.salon.id,
         stylistId: b.stylistId,
         action: b.action,
         targetStylistId: b.targetStylistId,
@@ -556,8 +612,17 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 7.2 Get Salon Staff Leaves
-  .get('/:id/staff-leaves', async ({ params, query }) => {
-    const leaves = await repository.getStaffLeaves(params.id, {
+  .get('/:id/staff-leaves', async ({ params, query, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
+    const leaves = await repository.getStaffLeaves(auth.salon.id, {
       stylistId: (query as any)?.stylistId,
       date: (query as any)?.date,
     });
@@ -565,7 +630,16 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 7.3 Create / Apply for Staff Leave
-  .post('/:id/staff-leaves', async ({ params, body, set }) => {
+  .post('/:id/staff-leaves', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
     try {
       const b = body as {
         stylistId: string;
@@ -576,7 +650,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         appliedBy?: string;
       };
       const leave = await repository.createStaffLeave({
-        salonId: params.id,
+        salonId: auth.salon.id,
         stylistId: b.stylistId,
         leaveDate: b.leaveDate,
         endDate: b.endDate,
@@ -606,8 +680,22 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 7.4 Update Staff Leave Status
-  .patch('/:id/staff-leaves/:leaveId', async ({ params, body, set }) => {
+  .patch('/:id/staff-leaves/:leaveId', async ({ params, body, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
     try {
+      const salonLeaves = await repository.getStaffLeaves(auth.salon.id);
+      if (!salonLeaves.some((l) => l.id === params.leaveId)) {
+        set.status = 404;
+        return { success: false, message: 'Leave record not found' };
+      }
       const b = body as { status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' };
       const updated = await repository.updateStaffLeaveStatus(params.leaveId, b.status);
       if (!updated) {
@@ -631,8 +719,17 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 7.5 Inspect Stylist Stranded Queue Tickets
-  .get('/:id/stylists/:stylistId/stranded-tickets', async ({ params }) => {
-    const tickets = await repository.getStylistStrandedTickets(params.id, params.stylistId);
+  .get('/:id/stylists/:stylistId/stranded-tickets', async ({ params, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
+    const tickets = await repository.getStylistStrandedTickets(auth.salon.id, params.stylistId);
     return {
       success: true,
       count: tickets.length,

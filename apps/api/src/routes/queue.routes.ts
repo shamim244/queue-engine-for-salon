@@ -239,8 +239,28 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 2. Barber 1-Tap Quick Add (for zero-tech or elderly walk-ins)
-  .post('/quick-add', async ({ body, set }) => {
+  .post('/quick-add', async ({ body, headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, [
+      'STAFF',
+      'SALON_OWNER',
+      'BRANCH_MANAGER',
+      'SUPER_ADMIN',
+    ]);
+    if (!guard.ok) return guard.body;
+
     try {
+      const salon =
+        (await repository.getSalonBySlug(body.salonSlug, { skipCache: true })) ||
+        (await repository.getSalonById(body.salonSlug, { skipCache: true }));
+      if (!salon) {
+        set.status = 404;
+        return { success: false, message: 'Salon not found' };
+      }
+      if (!isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+      }
+
       if (body.customerPhone) {
         const phoneCheck = parseAndValidateMobile(body.customerPhone);
         if (!phoneCheck.isValid) {
@@ -250,7 +270,10 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         body.customerPhone = phoneCheck.normalizedPhone;
       }
 
-      const ticket = await queueEngine.barberQuickAdd(body as any);
+      const ticket = await queueEngine.barberQuickAdd({
+        ...(body as any),
+        salonSlug: salon.slug,
+      });
       return { success: true, ticket };
     } catch (err: any) {
       set.status = 400;

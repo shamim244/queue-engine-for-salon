@@ -464,7 +464,7 @@ describe('Dynamic Subscription Plans REST API (/api/plans)', () => {
     const res = await app.handle(
       new Request('http://localhost/api/salons/organizations/org-ramesh/plan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...adminHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ planId: plan.id }),
       })
     );

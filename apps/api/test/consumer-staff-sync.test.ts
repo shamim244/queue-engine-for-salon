@@ -426,10 +426,14 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
     });
 
     it('POST /api/queue/quick-add should allow staff to 1-tap add walk-in clients without QR scan', async () => {
+      const staffAuth = await authService.authenticateUser('ramesh', 'Ramesh@123');
       const res = await app.handle(
         new Request('http://localhost/api/queue/quick-add', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${staffAuth?.session?.token || ''}`,
+          },
           body: JSON.stringify({
             salonSlug: 'ramesh-barber',
             customerName: 'Elderly Uncle Ji',

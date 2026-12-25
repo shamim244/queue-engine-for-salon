@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia';
 import { loyaltyService } from '../loyalty/loyalty.service';
 import { loyaltyRepo } from '../db/repositories/loyalty.repo';
 import { salonRepo } from '../db/repositories/salon.repo';
+import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
 
 export const loyaltyRoutes = new Elysia({ prefix: '/api/loyalty' })
   // 1. Get Multi-Salon Loyalty Hub for Consumer (/me)
@@ -87,10 +88,28 @@ export const loyaltyRoutes = new Elysia({ prefix: '/api/loyalty' })
   // 3. Redeem Loyalty Voucher at Station / Checkout
   .post(
     '/redeem',
-    async ({ body, set }) => {
+    async ({ body, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'STAFF',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
       try {
         const { voucherCode, salonId, ticketId } = body;
-        const redeemed = await loyaltyService.redeemVoucher(voucherCode, salonId, ticketId);
+        const salon = await salonRepo.getSalonById(salonId, { skipCache: true });
+        if (!salon) {
+          set.status = 404;
+          return { success: false, message: 'Salon not found.' };
+        }
+        if (!isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+        }
+
+        const redeemed = await loyaltyService.redeemVoucher(voucherCode, salon.id, ticketId);
         return {
           success: true,
           voucher: redeemed,
@@ -113,12 +132,24 @@ export const loyaltyRoutes = new Elysia({ prefix: '/api/loyalty' })
   // 4. Get Salon Loyalty Configuration, Services Dropdown & Advocates (/owner/loyalty)
   .get(
     '/salon-settings',
-    async ({ query, set }) => {
+    async ({ query, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'STAFF',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
       try {
-        const salon = await salonRepo.getSalonById(query.salonId);
+        const salon = await salonRepo.getSalonById(query.salonId, { skipCache: true });
         if (!salon) {
           set.status = 404;
           return { success: false, message: 'Salon not found.' };
+        }
+        if (!isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Cross-tenant access denied' };
         }
 
         // Available catalog services for owner selection
@@ -166,7 +197,14 @@ export const loyaltyRoutes = new Elysia({ prefix: '/api/loyalty' })
   // 5. Update Salon Loyalty Settings (/owner/loyalty)
   .post(
     '/salon-settings',
-    async ({ body, set }) => {
+    async ({ body, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
       try {
         const {
           salonId,
@@ -181,7 +219,17 @@ export const loyaltyRoutes = new Elysia({ prefix: '/api/loyalty' })
           rewardDescription,
         } = body;
 
-        const updated = await salonRepo.updateSalon(salonId, {
+        const existingSalon = await salonRepo.getSalonById(salonId, { skipCache: true });
+        if (!existingSalon) {
+          set.status = 404;
+          return { success: false, message: 'Salon not found.' };
+        }
+        if (!isAuthorizedSalonStaff(guard.user, existingSalon.id, existingSalon)) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+        }
+
+        const updated = await salonRepo.updateSalon(existingSalon.id, {
           loyaltyEnabled: enabled,
           loyaltyStampGoal: stampGoal,
           loyaltyRewardServiceId: rewardServiceId,
@@ -225,7 +273,10 @@ export const loyaltyRoutes = new Elysia({ prefix: '/api/loyalty' })
   )
 
   // 6. Platform-Wide Super Admin Loyalty Statistics (/admin/loyalty)
-  .get('/admin/stats', async () => {
+  .get('/admin/stats', async ({ headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!guard.ok) return guard.body;
+
     const stats = await loyaltyRepo.getPlatformLoyaltyStats();
     return {
       success: true,

@@ -3,6 +3,7 @@ import { Elysia } from 'elysia';
 import { queueEngine } from '../src/engine/queue-engine';
 import { salonRoutes } from '../src/routes/salon.routes';
 import { repository, seedDemoData } from '../src/db/repository';
+import { authService } from '../src/auth/auth-service';
 
 describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
   const app = new Elysia().use(salonRoutes);
@@ -10,10 +11,12 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
   let rahulId: string;
   let leoId: string;
   let serviceId: string;
+  let ownerHeaders: Record<string, string> = {};
   const salonSlug = `leave-test-${Date.now().toString(36)}`;
 
   beforeEach(async () => {
     seedDemoData();
+    await authService.seedDefaultUsers();
     const salon = await repository.createSalon({
       name: 'Leave Test Salon',
       slug: salonSlug,
@@ -31,6 +34,16 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
     rahulId = salon.stylists[0].id;
     leoId = salon.stylists[1].id;
     serviceId = salon.services[0].id;
+
+    const ownerUsername = `leave_owner_${salonId}_${Math.random().toString(36).slice(2, 6)}`;
+    await authService.createUser({
+      username: ownerUsername,
+      password: 'OwnerPassword@123',
+      role: 'SALON_OWNER',
+      salonId,
+    });
+    const ownerAuth = await authService.authenticateUser(ownerUsername, 'OwnerPassword@123');
+    ownerHeaders = { Authorization: `Bearer ${ownerAuth?.session?.token || ''}` };
   });
 
   it('1. Records planned staff leave and checks isStylistOnLeave correctly', async () => {
@@ -173,7 +186,7 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
     const createRes = await app.handle(
       new Request(`http://localhost/api/salons/${salonId}/staff-leaves`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           stylistId: rahulId,
           leaveDate: today,
@@ -192,7 +205,9 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
 
     // Step B: List leaves via GET /api/salons/:id/staff-leaves
     const listRes = await app.handle(
-      new Request(`http://localhost/api/salons/${salonId}/staff-leaves?stylistId=${rahulId}`)
+      new Request(`http://localhost/api/salons/${salonId}/staff-leaves?stylistId=${rahulId}`, {
+        headers: ownerHeaders,
+      })
     );
     expect(listRes.status).toBe(200);
     const listData = await listRes.json();
@@ -202,7 +217,7 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
     const patchRes = await app.handle(
       new Request(`http://localhost/api/salons/${salonId}/staff-leaves/${leaveId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'CANCELLED' }),
       })
     );
@@ -222,7 +237,9 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
 
     // Step E: Check stranded tickets via GET /api/salons/:id/stylists/:stylistId/stranded-tickets
     const strandedRes = await app.handle(
-      new Request(`http://localhost/api/salons/${salonId}/stylists/${rahulId}/stranded-tickets`)
+      new Request(`http://localhost/api/salons/${salonId}/stylists/${rahulId}/stranded-tickets`, {
+        headers: ownerHeaders,
+      })
     );
     expect(strandedRes.status).toBe(200);
     const strandedData = await strandedRes.json();
@@ -233,7 +250,7 @@ describe('Staff Leave Management & Queue Absence Recovery Engine', () => {
     const recoveryRes = await app.handle(
       new Request(`http://localhost/api/salons/${salonId}/staff-leaves/handle-absence`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           stylistId: rahulId,
           action: 'UNIVERSAL_FAST_LINE',
