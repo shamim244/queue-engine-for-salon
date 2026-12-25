@@ -67,6 +67,67 @@ async function resolveOptionalAuth(headers: any, cookie: any): Promise<Authentic
   return await authService.validateSession(token);
 }
 
+async function authorizeTicketSelfOrStaff(params: {
+  ticket: QueueTicket;
+  headers: any;
+  cookie: any;
+  set: any;
+  actionLabel: string;
+}): Promise<
+  | { ok: true; isStaffOrOwner: boolean; auth: AuthenticatedUser | null }
+  | { ok: false; body: { success: false; message: string } }
+> {
+  const auth = await resolveOptionalAuth(params.headers, params.cookie);
+  let isStaffOrOwner = false;
+
+  if (auth) {
+    if (STATION_STAFF_ROLES.includes(auth.role)) {
+      const salon =
+        auth.role === 'SUPER_ADMIN'
+          ? null
+          : await repository.getSalonById(params.ticket.salonId).catch(() => null);
+      if (!isAuthorizedSalonStaff(auth, params.ticket.salonId, salon)) {
+        params.set.status = 403;
+        return { ok: false, body: { success: false, message: 'Forbidden: Cross-tenant access denied' } };
+      }
+      isStaffOrOwner = true;
+    } else if (auth.role === 'CUSTOMER') {
+      if (!isCallerTicketOwner(auth, params.ticket)) {
+        params.set.status = 403;
+        return {
+          ok: false,
+          body: {
+            success: false,
+            message: `Forbidden: Customers can only ${params.actionLabel} their own queue ticket`,
+          },
+        };
+      }
+    } else {
+      params.set.status = 403;
+      return { ok: false, body: { success: false, message: 'Forbidden: Insufficient privileges' } };
+    }
+  }
+
+  if (
+    !isStaffOrOwner &&
+    (params.ticket.status === 'IN_CHAIR' || params.ticket.status === 'IN_SERVICE')
+  ) {
+    params.set.status = 403;
+    return {
+      ok: false,
+      body: {
+        success: false,
+        message:
+          params.actionLabel === 'cancel'
+            ? 'Cannot cancel ticket: Service is currently in progress in the chair. Please settle checkout with your barber.'
+            : `Cannot ${params.actionLabel} ticket: Service is currently in progress in the chair. Please ask your barber.`,
+      },
+    };
+  }
+
+  return { ok: true, isStaffOrOwner, auth };
+}
+
 const STATION_STAFF_ROLES: UserRole[] = [
   'STAFF',
   'SALON_OWNER',
@@ -669,7 +730,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.2 Cancel / Remove Ticket (Front Desk Manual Removal / Customer Cancellation)
-  .post('/cancel', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/cancel', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, reason } = body as { ticketId: string; reason?: string };
       const existing = await repository.getTicketById(ticketId);
@@ -683,39 +744,16 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { success: false, message: `Ticket is already ${existing.status.toLowerCase()}` };
       }
 
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      let isStaffOrOwner = false;
+      const authCheck = await authorizeTicketSelfOrStaff({
+        ticket: existing,
+        headers,
+        cookie,
+        set,
+        actionLabel: 'cancel',
+      });
+      if (!authCheck.ok) return authCheck.body;
 
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && (auth.role === 'STAFF' || auth.role === 'SALON_OWNER' || auth.role === 'SUPER_ADMIN')) {
-          if (auth.role === 'SUPER_ADMIN' || !auth.salonId || auth.salonId === existing.salonId) {
-            isStaffOrOwner = true;
-          }
-        } else if (auth && auth.role === 'CUSTOMER') {
-          const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
-          const ticketDigits = (existing.customerPhone || '').replace(/[^0-9]/g, '');
-          const isOwner =
-            (userDigits && ticketDigits && (userDigits.endsWith(ticketDigits.slice(-10)) || ticketDigits.endsWith(userDigits.slice(-10)))) ||
-            auth.username === existing.customerName ||
-            auth.fullName === existing.customerName;
-          if (!isOwner) {
-            set.status = 403;
-            return { success: false, message: 'Forbidden: Customers can only cancel their own queue ticket' };
-          }
-        }
-      }
-
-      // If user is not staff/owner, they CANNOT cancel a ticket that is already seated in chair / in service!
-      if (!isStaffOrOwner && (existing.status === 'IN_CHAIR' || existing.status === 'IN_SERVICE')) {
-        set.status = 403;
-        return {
-          success: false,
-          message: 'Cannot cancel ticket: Service is currently in progress in the chair. Please settle checkout with your barber.',
-        };
-      }
-
-      const ticket = await queueEngine.cancelTicket(ticketId, reason, isStaffOrOwner);
+      const ticket = await queueEngine.cancelTicket(ticketId, reason, authCheck.isStaffOrOwner);
       return { success: true, ticket };
     } catch (err: any) {
       console.error('[queueRoutes:cancel] Error:', err);
@@ -730,7 +768,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.3 Switch Barber Preference Mid-Queue (Strict FIFO Fairness Preserved)
-  .post('/switch-preference', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/switch-preference', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, stylistId } = body as { ticketId: string; stylistId: string | null };
       const existing = await repository.getTicketById(ticketId);
@@ -739,22 +777,14 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { success: false, message: 'Ticket not found' };
       }
 
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
-          const ticketDigits = (existing.customerPhone || '').replace(/[^0-9]/g, '');
-          const isOwner =
-            (userDigits && ticketDigits && (userDigits.endsWith(ticketDigits.slice(-10)) || ticketDigits.endsWith(userDigits.slice(-10)))) ||
-            auth.username === existing.customerName ||
-            auth.fullName === existing.customerName;
-          if (!isOwner) {
-            set.status = 403;
-            return { success: false, message: 'Forbidden: Customers can only modify their own queue ticket' };
-          }
-        }
-      }
+      const authCheck = await authorizeTicketSelfOrStaff({
+        ticket: existing,
+        headers,
+        cookie,
+        set,
+        actionLabel: 'modify',
+      });
+      if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.switchStylistPreference(ticketId, stylistId || null);
       return { success: true, ticket: updated };
@@ -796,7 +826,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.4 Pause Spot (Customer steps out for chai/errands or Barber marks away)
-  .post('/pause', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/pause', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, reason } = body as { ticketId: string; reason?: string };
       const existing = await repository.getTicketById(ticketId);
@@ -805,22 +835,14 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { success: false, message: 'Ticket not found' };
       }
 
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
-          const ticketDigits = (existing.customerPhone || '').replace(/[^0-9]/g, '');
-          const isOwner =
-            (userDigits && ticketDigits && (userDigits.endsWith(ticketDigits.slice(-10)) || ticketDigits.endsWith(userDigits.slice(-10)))) ||
-            auth.username === existing.customerName ||
-            auth.fullName === existing.customerName;
-          if (!isOwner) {
-            set.status = 403;
-            return { success: false, message: 'Forbidden: Customers can only pause their own queue ticket' };
-          }
-        }
-      }
+      const authCheck = await authorizeTicketSelfOrStaff({
+        ticket: existing,
+        headers,
+        cookie,
+        set,
+        actionLabel: 'pause',
+      });
+      if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.pauseTicket(ticketId, reason);
       return { success: true, ticket: updated };
@@ -837,7 +859,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.5 Resume Spot (Customer returns from errand / reports back at salon)
-  .post('/resume', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/resume', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId } = body as { ticketId: string };
       const existing = await repository.getTicketById(ticketId);
@@ -846,22 +868,14 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { success: false, message: 'Ticket not found' };
       }
 
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
-          const ticketDigits = (existing.customerPhone || '').replace(/[^0-9]/g, '');
-          const isOwner =
-            (userDigits && ticketDigits && (userDigits.endsWith(ticketDigits.slice(-10)) || ticketDigits.endsWith(userDigits.slice(-10)))) ||
-            auth.username === existing.customerName ||
-            auth.fullName === existing.customerName;
-          if (!isOwner) {
-            set.status = 403;
-            return { success: false, message: 'Forbidden: Customers can only resume their own queue ticket' };
-          }
-        }
-      }
+      const authCheck = await authorizeTicketSelfOrStaff({
+        ticket: existing,
+        headers,
+        cookie,
+        set,
+        actionLabel: 'resume',
+      });
+      if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.resumeTicket(ticketId);
       return { success: true, ticket: updated };
@@ -878,7 +892,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
 
   // 8.6 Mark No-Show (Barber / Staff marks customer absent)
   // 8.7 Update Ticket Services & Add-Ons Mid-Queue (Self-Service Upsell & Recalculation)
-  .post('/update-services', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/update-services', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, addOnIds, serviceId } = body as { ticketId: string; addOnIds: string[]; serviceId?: string };
       const existing = await repository.getTicketById(ticketId);
@@ -887,22 +901,14 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         return { success: false, message: 'Ticket not found' };
       }
 
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
-          const ticketDigits = (existing.customerPhone || '').replace(/[^0-9]/g, '');
-          const isOwner =
-            (userDigits && ticketDigits && (userDigits.endsWith(ticketDigits.slice(-10)) || ticketDigits.endsWith(userDigits.slice(-10)))) ||
-            auth.username === existing.customerName ||
-            auth.fullName === existing.customerName;
-          if (!isOwner) {
-            set.status = 403;
-            return { success: false, message: 'Forbidden: Customers can only modify their own queue ticket' };
-          }
-        }
-      }
+      const authCheck = await authorizeTicketSelfOrStaff({
+        ticket: existing,
+        headers,
+        cookie,
+        set,
+        actionLabel: 'modify',
+      });
+      if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.updateTicketServices(ticketId, {
         addOnIds,
@@ -1024,6 +1030,9 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         set.status = 403;
         return { success: false, message: 'Forbidden: Customers cannot access ticket records belonging to other customers' };
       }
+    } else if (auth && auth.role !== 'SUPER_ADMIN' && !['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role)) {
+      set.status = 403;
+      return { success: false, message: 'Forbidden: Insufficient privileges' };
     }
 
     const rawTickets = await repository.getTicketsByCustomer(rawPhone);

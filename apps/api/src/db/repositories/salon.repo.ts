@@ -6,6 +6,7 @@ import {
   CACHE_TTL_MS,
   invalidateSalonCache,
   resolveSalonExpiryPolicy,
+  mapSalonRow,
 } from './store';
 import { cacheService } from '../../cache/cache.service';
 import { organizationRepo } from './organization.repo';
@@ -58,65 +59,7 @@ export const salonRepo = {
             db.query('SELECT * FROM services WHERE salon_id = ?', [salonRow.id]),
           ]);
 
-          salon = {
-            id: salonRow.id,
-            organizationId: salonRow.organization_id || null,
-            name: salonRow.name,
-            slug: salonRow.slug,
-            phone: salonRow.phone,
-            operatingMode: salonRow.operating_mode,
-            countryCode: salonRow.country_code,
-            currency: salonRow.currency,
-            address: salonRow.address,
-            upiPaymentId: salonRow.upi_payment_id,
-            tagline: salonRow.tagline || undefined,
-            about: salonRow.about || undefined,
-            email: salonRow.email || undefined,
-            whatsappPhone: salonRow.whatsapp_phone || undefined,
-            googleMapsUrl: salonRow.google_maps_url || undefined,
-            instagramHandle: salonRow.instagram_handle || undefined,
-            operatingHours: salonRow.operating_hours || undefined,
-            amenities: typeof salonRow.amenities === 'string' ? JSON.parse(salonRow.amenities) : (salonRow.amenities || undefined),
-            announcement: salonRow.announcement || undefined,
-            announcementActive: Boolean(salonRow.announcement_active),
-            wifiSsid: salonRow.wifi_ssid || undefined,
-            wifiPassword: salonRow.wifi_password || undefined,
-            enableLoungeWifi: salonRow.enable_lounge_wifi !== undefined && salonRow.enable_lounge_wifi !== null ? Boolean(salonRow.enable_lounge_wifi) : true,
-            enableScreenWakeLock: salonRow.enable_screen_wake_lock !== undefined && salonRow.enable_screen_wake_lock !== null ? Boolean(salonRow.enable_screen_wake_lock) : true,
-            loyaltyEnabled: salonRow.loyalty_enabled !== undefined && salonRow.loyalty_enabled !== null ? Boolean(salonRow.loyalty_enabled) : true,
-            loyaltyStampGoal: salonRow.loyalty_stamp_goal ? Number(salonRow.loyalty_stamp_goal) : 6,
-            loyaltyRewardServiceId: salonRow.loyalty_reward_service_id || undefined,
-            loyaltyRewardServiceName: salonRow.loyalty_reward_service_name || undefined,
-            loyaltyCooldownHours: salonRow.loyalty_cooldown_hours ? Number(salonRow.loyalty_cooldown_hours) : 4,
-            loyaltyVoucherValidityDays: salonRow.loyalty_voucher_validity_days ? Number(salonRow.loyalty_voucher_validity_days) : 90,
-            loyaltyReferrerBonus: salonRow.loyalty_referrer_bonus !== undefined && salonRow.loyalty_referrer_bonus !== null ? Number(salonRow.loyalty_referrer_bonus) : 50,
-            loyaltyRefereeDiscount: salonRow.loyalty_referee_discount !== undefined && salonRow.loyalty_referee_discount !== null ? Number(salonRow.loyalty_referee_discount) : 50,
-            loyaltyRewardDescription: salonRow.loyalty_reward_description || 'Free Haircut or Beard Grooming',
-            timezone: salonRow.timezone || DEFAULT_TIMEZONE,
-            closingTime: salonRow.closing_time || DEFAULT_CLOSING_TIME,
-            autoExpireEnabled: salonRow.auto_expire_enabled !== undefined && salonRow.auto_expire_enabled !== null ? Boolean(salonRow.auto_expire_enabled) : true,
-            expiryOverrideEnabled: salonRow.expiry_override_enabled !== undefined && salonRow.expiry_override_enabled !== null ? Boolean(salonRow.expiry_override_enabled) : false,
-            createdAt: salonRow.created_at,
-            stylists: stylistRows.map((r: any) => ({
-              id: r.id,
-              salonId: r.salon_id,
-              name: r.name,
-              phone: r.phone,
-              isActive: Boolean(r.is_active),
-              historicalAvgDurationMinutes: r.historical_avg_duration_minutes,
-              customAvgDurationMinutes: r.custom_avg_duration_minutes || null,
-            })),
-            services: serviceRows.map((r: any) => ({
-              id: r.id,
-              salonId: r.salon_id,
-              name: r.name,
-              basePrice: Number(r.base_price),
-              estimatedDurationMinutes: Number(r.estimated_duration_minutes),
-              pricingType: r.pricing_type || 'FIXED',
-              isAddOn: Boolean(r.is_add_on),
-              icon: r.icon,
-            })),
-          };
+          salon = mapSalonRow(salonRow, stylistRows, serviceRows);
         } else {
           salon = memoryStore.salons.get(slug) || null;
         }
@@ -147,11 +90,33 @@ export const salonRepo = {
         'salons:all',
         async () => {
           const db = getDb();
-          const [rows]: any = await db.query('SELECT * FROM salons');
-          const results = await Promise.all(
-            rows.map((row: any) => this.getSalonBySlug(row.slug))
-          );
-          return results.filter(Boolean) as Salon[];
+          const [[salonRows], [stylistRows], [serviceRows]]: any = await Promise.all([
+            db.query('SELECT * FROM salons'),
+            db.query('SELECT * FROM stylists WHERE is_active = TRUE'),
+            db.query('SELECT * FROM services'),
+          ]);
+
+          const stylistsBySalon = new Map<string, any[]>();
+          for (const st of stylistRows || []) {
+            const list = stylistsBySalon.get(st.salon_id) || [];
+            list.push(st);
+            stylistsBySalon.set(st.salon_id, list);
+          }
+
+          const servicesBySalon = new Map<string, any[]>();
+          for (const srv of serviceRows || []) {
+            const list = servicesBySalon.get(srv.salon_id) || [];
+            list.push(srv);
+            servicesBySalon.set(srv.salon_id, list);
+          }
+
+          return (salonRows || []).map((row: any) => {
+            const salon = hydrateSalonExpiry(
+              mapSalonRow(row, stylistsBySalon.get(row.id) || [], servicesBySalon.get(row.id) || [])
+            );
+            registerSalonWsAlias(salon.id, salon.slug);
+            return salon;
+          });
         },
         30
       );
@@ -311,8 +276,7 @@ export const salonRepo = {
     }
 
     registerSalonWsAlias(newSalon.id, newSalon.slug);
-    await this.invalidateSalonCache(newSalon.id);
-    await this.invalidateSalonCache(newSalon.slug);
+    await this.invalidateSalonCache(newSalon.id, newSalon.slug);
     return newSalon;
   },
 
@@ -466,10 +430,7 @@ export const salonRepo = {
         ]
       );
     }
-    await this.invalidateSalonCache(salon.id);
-    await this.invalidateSalonCache(salon.slug);
-    await cacheService.del('salons:all').catch(() => {});
-    await cacheService.delPattern('salons:*').catch(() => {});
+    await this.invalidateSalonCache(salon.id, salon.slug);
     return salon;
   },
 
@@ -487,10 +448,7 @@ export const salonRepo = {
       await db.query('DELETE FROM stylists WHERE salon_id = ?', [salon.id]);
       await db.query('DELETE FROM salons WHERE id = ?', [salon.id]);
     }
-    await this.invalidateSalonCache(salon.id);
-    await this.invalidateSalonCache(salon.slug);
-    await cacheService.del('salons:all').catch(() => {});
-    await cacheService.delPattern('salons:*').catch(() => {});
+    await this.invalidateSalonCache(salon.id, salon.slug);
     return true;
   },
 

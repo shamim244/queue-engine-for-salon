@@ -138,7 +138,10 @@ CREATE TABLE IF NOT EXISTS queue_tickets (
   INDEX idx_stylist_status (stylist_id, status),
   INDEX idx_ticket_customer_phone (customer_phone),
   INDEX idx_ticket_customer_id (customer_id),
-  INDEX idx_ticket_expiry (salon_id, status, do_not_expire, expires_at)
+  INDEX idx_ticket_expiry (salon_id, status, do_not_expire, expires_at),
+  INDEX idx_ticket_salon_status_phone_completed (salon_id, status, customer_phone, completed_time),
+  INDEX idx_ticket_salon_status_completed (salon_id, status, completed_time),
+  INDEX idx_ticket_salon_date (salon_id, salon_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS service_logs (
@@ -165,7 +168,9 @@ CREATE TABLE IF NOT EXISTS users (
   status VARCHAR(30) DEFAULT 'ACTIVE',
   last_login_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  INDEX idx_user_salon (salon_id)
+  INDEX idx_user_salon (salon_id),
+  INDEX idx_users_email (email),
+  INDEX idx_users_phone (phone)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS customers (

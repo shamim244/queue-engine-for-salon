@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia';
 import { repository } from '../db/repository';
 import { stylistRepo } from '../db/repositories/stylist.repo';
+import { queueRepo } from '../db/repositories/queue.repo';
 import { uniquenessService } from '../security/uniqueness.service';
 import { queueEngine } from '../engine/queue-engine';
 import { requireAuthRole, isAuthorizedSalonStaff, extractSessionToken } from '../security/route-auth';
@@ -145,9 +146,46 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 1. Salon Self-Registration (Static route first)
-  .post('/register', async ({ body, set }) => {
+  .post('/register', async ({ body, headers, cookie, set }) => {
     try {
-      const salon = await repository.createSalon(body as any);
+      if (body.organizationId) {
+        const user = await resolveOptionalAuth(headers as any, cookie as any);
+        if (!user) {
+          set.status = 401;
+          return {
+            success: false,
+            message: 'Authentication required to register a salon under an existing organization',
+          };
+        }
+        if (user.role !== 'SUPER_ADMIN') {
+          const userOrgId = user.organizationId || user.organization?.id || null;
+          if (
+            !['SALON_OWNER', 'BRANCH_MANAGER'].includes(user.role) ||
+            !userOrgId ||
+            userOrgId !== body.organizationId
+          ) {
+            set.status = 403;
+            return {
+              success: false,
+              message: 'Forbidden: Cannot register salon under another organization',
+            };
+          }
+        }
+      }
+
+      const salon = await repository.createSalon({
+        name: body.name,
+        slug: body.slug,
+        organizationId: body.organizationId,
+        phone: body.phone,
+        operatingMode: body.operatingMode,
+        currency: body.currency,
+        countryCode: body.countryCode,
+        address: body.address,
+        upiPaymentId: body.upiPaymentId,
+        stylists: body.stylists,
+        services: body.services,
+      });
       return {
         success: true,
         salon,
@@ -426,20 +464,23 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   // 2. Get Salon by Slug or ID
   .get('/:id', async ({ params, headers, cookie, set }) => {
     const [salon, user] = await Promise.all([
-      (async () =>
-        (await repository.getSalonBySlug(params.id)) ||
-        (await repository.getAllSalons()).find(s => s.id === params.id))(),
+      repository.getSalonBySlug(params.id),
       resolveOptionalAuth(headers as any, cookie as any),
     ]);
     if (!salon) {
       set.status = 404;
       return { message: 'Salon not found' };
     }
-    const activeTickets = await repository.getActiveTickets(salon.id);
+    const activeQueueCount = await queueRepo.countActiveTickets(salon.id);
     const isAuthorized = Boolean(user && isAuthorizedSalonStaff(user, salon.id, salon));
+    if (!user) {
+      set.headers['Cache-Control'] = 'public, max-age=15, stale-while-revalidate=30';
+    } else {
+      set.headers['Cache-Control'] = 'private, no-store';
+    }
     return {
       salon: isAuthorized ? stripInternalSalonFields(salon) : sanitizeSalonPublic(salon, true),
-      activeQueueCount: activeTickets.length,
+      activeQueueCount,
     };
   })
 
@@ -476,10 +517,37 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         set.status = 400;
         return { success: false, message: `Invalid IANA timezone: "${b.timezone}"` };
       }
-      const updates = {
-        ...b,
-        ...(b.closingTime !== undefined ? { closingTime: normalizeClosingTime(b.closingTime) } : {}),
-      };
+      const updates: Parameters<typeof repository.updateSalon>[1] = {};
+      if (b.name !== undefined) updates.name = b.name;
+      if (b.phone !== undefined) updates.phone = b.phone;
+      if (b.address !== undefined) updates.address = b.address;
+      if (b.upiPaymentId !== undefined) updates.upiPaymentId = b.upiPaymentId;
+      if (b.tagline !== undefined) updates.tagline = b.tagline;
+      if (b.about !== undefined) updates.about = b.about;
+      if (b.email !== undefined) updates.email = b.email;
+      if (b.whatsappPhone !== undefined) updates.whatsappPhone = b.whatsappPhone;
+      if (b.googleMapsUrl !== undefined) updates.googleMapsUrl = b.googleMapsUrl;
+      if (b.instagramHandle !== undefined) updates.instagramHandle = b.instagramHandle;
+      if (b.operatingHours !== undefined) updates.operatingHours = b.operatingHours;
+      if (b.amenities !== undefined) updates.amenities = b.amenities;
+      if (b.announcement !== undefined) updates.announcement = b.announcement;
+      if (b.announcementActive !== undefined) updates.announcementActive = b.announcementActive;
+      if (b.operatingMode !== undefined) updates.operatingMode = b.operatingMode;
+      if (b.status !== undefined) updates.status = b.status;
+      if (b.currency !== undefined) updates.currency = b.currency;
+      if (b.wifiSsid !== undefined) updates.wifiSsid = b.wifiSsid;
+      if (b.wifiPassword !== undefined) updates.wifiPassword = b.wifiPassword;
+      if (b.enableLoungeWifi !== undefined) updates.enableLoungeWifi = b.enableLoungeWifi;
+      if (b.enableScreenWakeLock !== undefined) updates.enableScreenWakeLock = b.enableScreenWakeLock;
+      if (b.loyaltyEnabled !== undefined) updates.loyaltyEnabled = b.loyaltyEnabled;
+      if (b.loyaltyStampGoal !== undefined) updates.loyaltyStampGoal = b.loyaltyStampGoal;
+      if (b.loyaltyReferrerBonus !== undefined) updates.loyaltyReferrerBonus = b.loyaltyReferrerBonus;
+      if (b.loyaltyRefereeDiscount !== undefined) updates.loyaltyRefereeDiscount = b.loyaltyRefereeDiscount;
+      if (b.loyaltyRewardDescription !== undefined) updates.loyaltyRewardDescription = b.loyaltyRewardDescription;
+      if (b.timezone !== undefined) updates.timezone = b.timezone;
+      if (b.closingTime !== undefined) updates.closingTime = normalizeClosingTime(b.closingTime);
+      if (b.autoExpireEnabled !== undefined) updates.autoExpireEnabled = b.autoExpireEnabled;
+      if (b.expiryOverrideEnabled !== undefined) updates.expiryOverrideEnabled = b.expiryOverrideEnabled;
       const salon = await repository.updateSalon(auth.salon.id, updates);
       if (!salon) {
         set.status = 404;

@@ -15,8 +15,10 @@ import { getSalonBusinessDate, getIstDayUtcRange, DEFAULT_TIMEZONE } from '../..
 
 export const analyticsRepo = {
   async getSalonMetrics(salonId: string) {
-    const activeTickets = await queueRepo.getActiveTickets(salonId);
-    const salon = await salonRepo.getSalonById(salonId);
+    const [activeTickets, salon] = await Promise.all([
+      queueRepo.getActiveTickets(salonId),
+      salonRepo.getSalonById(salonId),
+    ]);
     const tz = resolveSalonExpiryPolicy(salon).timezone;
     const todayRange = getIstDayUtcRange(undefined, tz);
     let totalServedToday = 0;
@@ -212,29 +214,31 @@ export const analyticsRepo = {
   },
 
   async getPlatformMetrics() {
-    const salons = await salonRepo.getAllSalons();
-    const orgs = await organizationRepo.getAllOrganizations();
+    const [salons, orgs, activeCountBySalon, totals] = await Promise.all([
+      salonRepo.getAllSalons(),
+      organizationRepo.getAllOrganizations(),
+      queueRepo.countActiveTicketsBySalon(),
+      isMySqlConnected
+        ? getDb()
+            .query(
+              `SELECT COUNT(*) as served, COALESCE(SUM(payment_amount), 0) as revenue
+               FROM queue_tickets WHERE status = 'COMPLETED'`
+            )
+            .then(([rows]: any) => ({
+              served: Number(rows?.[0]?.served || 0),
+              revenue: Number(rows?.[0]?.revenue || 0),
+            }))
+        : Promise.resolve({ served: 0, revenue: 0 }),
+    ]);
+
     const orgMap = new Map(orgs.map((o) => [o.id, o]));
     let totalActiveTickets = 0;
-    let totalServedAllTime = 0;
-    let totalRevenueAllTime = 0;
-
     for (const s of salons) {
-      const active = await queueRepo.getActiveTickets(s.id);
-      totalActiveTickets += active.length;
+      totalActiveTickets += activeCountBySalon.get(s.id) || 0;
     }
 
-    if (isMySqlConnected) {
-      const db = getDb();
-      const [rows]: any = await db.query(
-        `SELECT COUNT(*) as served, COALESCE(SUM(payment_amount), 0) as revenue
-         FROM queue_tickets WHERE status = 'COMPLETED'`
-      );
-      if (rows.length > 0) {
-        totalServedAllTime = Number(rows[0].served);
-        totalRevenueAllTime = Number(rows[0].revenue);
-      }
-    }
+    const totalServedAllTime = totals.served;
+    const totalRevenueAllTime = totals.revenue;
 
     return {
       totalSalons: salons.length,

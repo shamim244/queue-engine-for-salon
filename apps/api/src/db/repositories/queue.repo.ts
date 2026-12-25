@@ -460,112 +460,185 @@ export const queueRepo = {
     return enriched || ticket;
   },
 
+  async countActiveTickets(salonId: string): Promise<number> {
+    if (isMySqlConnected) {
+      const db = getDb();
+      const [rows]: any = await db.query(
+        `SELECT COUNT(*) AS cnt FROM queue_tickets
+         WHERE salon_id = ? AND status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED')`,
+        [salonId]
+      );
+      return Number(rows?.[0]?.cnt || 0);
+    }
+
+    let count = 0;
+    for (const t of memoryStore.tickets.values()) {
+      if (t.salonId === salonId && ACTIVE_QUEUE_STATUSES.includes(t.status)) {
+        count++;
+      }
+    }
+    return count;
+  },
+
+  async countActiveTicketsBySalon(): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (isMySqlConnected) {
+      const db = getDb();
+      const [rows]: any = await db.query(
+        `SELECT salon_id, COUNT(*) AS cnt FROM queue_tickets
+         WHERE status IN ('WAITING', 'SUMMONED', 'IN_CHAIR', 'SOFT_BUMPED', 'PAUSED')
+         GROUP BY salon_id`
+      );
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          counts.set(r.salon_id, Number(r.cnt || 0));
+        }
+      }
+      return counts;
+    }
+
+    for (const t of memoryStore.tickets.values()) {
+      if (ACTIVE_QUEUE_STATUSES.includes(t.status)) {
+        counts.set(t.salonId, (counts.get(t.salonId) || 0) + 1);
+      }
+    }
+    return counts;
+  },
+
   async enrichTicketsIntelligence(tickets: QueueTicket[], salonId?: string): Promise<QueueTicket[]> {
     if (!tickets || tickets.length === 0) return tickets;
 
-    const phones = Array.from(new Set(tickets.map((t) => t.customerPhone).filter(Boolean)));
-    if (phones.length === 0) return tickets;
-
-    if (isMySqlConnected) {
-      try {
-        const db = getDb();
-        const placeholders = phones.map(() => '?').join(', ');
-        const [counts]: any = await db.query(
-          `SELECT customer_phone, COUNT(*) AS completed_count, MAX(completed_time) AS last_visited_at 
-           FROM queue_tickets 
-           WHERE status = 'COMPLETED' AND customer_phone IN (${placeholders})
-           GROUP BY customer_phone`,
-          phones
-        );
-
-        const [lastServices]: any = await db.query(
-          `SELECT t.customer_phone, t.service_name 
-           FROM queue_tickets t
-           INNER JOIN (
-             SELECT customer_phone, MAX(completed_time) AS max_time 
-             FROM queue_tickets 
-             WHERE status = 'COMPLETED' AND customer_phone IN (${placeholders})
-             GROUP BY customer_phone
-           ) latest ON t.customer_phone = latest.customer_phone AND t.completed_time = latest.max_time`,
-          phones
-        );
-
-        const countMap = new Map<string, { count: number; lastVisitedAt: string | null }>();
-        for (const row of counts) {
-          countMap.set(row.customer_phone, {
-            count: Number(row.completed_count),
-            lastVisitedAt: toIsoStringSafe(row.last_visited_at),
-          });
-        }
-
-        const serviceMap = new Map<string, string>();
-        for (const row of lastServices) {
-          serviceMap.set(row.customer_phone, row.service_name);
-        }
-
-        for (const ticket of tickets) {
-          if (!ticket.customerPhone) {
-            ticket.visitCount = 1;
-            continue;
-          }
-          const stats = countMap.get(ticket.customerPhone);
-          const completedCount = stats?.count || 0;
-          ticket.visitCount = completedCount + 1;
-          ticket.lastVisitedAt = stats?.lastVisitedAt || null;
-          ticket.lastServiceName = serviceMap.get(ticket.customerPhone) || null;
-        }
-        return tickets;
-      } catch (err) {
-        console.warn('[QueueRepo] MySQL enrichTicketsIntelligence warning:', err);
-      }
-    }
-
+    // Group by effective salonId to guarantee strict tenant isolation even on mixed batches
+    const bySalon = new Map<string, QueueTicket[]>();
     for (const ticket of tickets) {
       if (!ticket.customerPhone) {
         ticket.visitCount = 1;
         continue;
       }
-      const phoneDigits = ticket.customerPhone.replace(/[^0-9]/g, '');
-      const last10 = phoneDigits.slice(-10);
-
-      const completedForCustomer = Array.from(memoryStore.tickets.values())
-        .filter((t) => {
-          if (t.status !== 'COMPLETED') return false;
-          const td = (t.customerPhone || '').replace(/[^0-9]/g, '');
-          return td && (td.endsWith(last10) || last10.endsWith(td));
-        })
-        .sort(
-          (a, b) =>
-            new Date(b.completedTime || b.checkInTime).getTime() -
-            new Date(a.completedTime || a.checkInTime).getTime()
-        );
-
-      ticket.visitCount = completedForCustomer.length + 1;
-      if (completedForCustomer.length > 0) {
-        ticket.lastVisitedAt = completedForCustomer[0].completedTime || completedForCustomer[0].checkInTime;
-        ticket.lastServiceName = completedForCustomer[0].serviceName;
-      } else {
+      const effectiveSalonId = ticket.salonId || salonId;
+      if (!effectiveSalonId) {
+        ticket.visitCount = 1;
         ticket.lastVisitedAt = null;
         ticket.lastServiceName = null;
+        continue;
       }
+      const group = bySalon.get(effectiveSalonId) || [];
+      group.push(ticket);
+      bySalon.set(effectiveSalonId, group);
+    }
 
-      if (!ticket.groomingTags || ticket.groomingTags.length === 0) {
-        const prevWithTags = Array.from(memoryStore.tickets.values())
+    if (bySalon.size === 0) return tickets;
+
+    const enrichGroupInMemory = (groupSalonId: string, groupTickets: QueueTicket[]) => {
+      const salonTickets = Array.from(memoryStore.tickets.values()).filter(
+        (t) => t.salonId === groupSalonId
+      );
+
+      for (const ticket of groupTickets) {
+        const phoneDigits = ticket.customerPhone.replace(/[^0-9]/g, '');
+        const last10 = phoneDigits.slice(-10);
+
+        const completedForCustomer = salonTickets
           .filter((t) => {
+            if (t.status !== 'COMPLETED') return false;
             const td = (t.customerPhone || '').replace(/[^0-9]/g, '');
-            return (
-              td &&
-              (td.endsWith(last10) || last10.endsWith(td)) &&
-              t.groomingTags &&
-              t.groomingTags.length > 0
-            );
+            return td && (td.endsWith(last10) || last10.endsWith(td));
           })
-          .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
-        if (prevWithTags.length > 0) {
-          ticket.groomingTags = prevWithTags[0].groomingTags;
+          .sort(
+            (a, b) =>
+              new Date(b.completedTime || b.checkInTime).getTime() -
+              new Date(a.completedTime || a.checkInTime).getTime()
+          );
+
+        ticket.visitCount = completedForCustomer.length + 1;
+        if (completedForCustomer.length > 0) {
+          ticket.lastVisitedAt = completedForCustomer[0].completedTime || completedForCustomer[0].checkInTime;
+          ticket.lastServiceName = completedForCustomer[0].serviceName;
+        } else {
+          ticket.lastVisitedAt = null;
+          ticket.lastServiceName = null;
+        }
+
+        if (!ticket.groomingTags || ticket.groomingTags.length === 0) {
+          const prevWithTags = salonTickets
+            .filter((t) => {
+              const td = (t.customerPhone || '').replace(/[^0-9]/g, '');
+              return (
+                td &&
+                (td.endsWith(last10) || last10.endsWith(td)) &&
+                t.groomingTags &&
+                t.groomingTags.length > 0
+              );
+            })
+            .sort((a, b) => new Date(b.checkInTime).getTime() - new Date(a.checkInTime).getTime());
+          if (prevWithTags.length > 0) {
+            ticket.groomingTags = prevWithTags[0].groomingTags;
+          }
         }
       }
+    };
+
+    for (const [groupSalonId, groupTickets] of bySalon.entries()) {
+      const phones = Array.from(new Set(groupTickets.map((t) => t.customerPhone).filter(Boolean)));
+      if (phones.length === 0) continue;
+
+      if (isMySqlConnected) {
+        try {
+          const db = getDb();
+          const placeholders = phones.map(() => '?').join(', ');
+          const [[counts], [lastServices]]: any = await Promise.all([
+            db.query(
+              `SELECT customer_phone, COUNT(*) AS completed_count, MAX(completed_time) AS last_visited_at
+               FROM queue_tickets
+               WHERE salon_id = ? AND status = 'COMPLETED' AND customer_phone IN (${placeholders})
+               GROUP BY customer_phone`,
+              [groupSalonId, ...phones]
+            ),
+            db.query(
+              `SELECT t.customer_phone, t.service_name
+               FROM queue_tickets t
+               INNER JOIN (
+                 SELECT customer_phone, MAX(completed_time) AS max_time
+                 FROM queue_tickets
+                 WHERE salon_id = ? AND status = 'COMPLETED' AND customer_phone IN (${placeholders})
+                 GROUP BY customer_phone
+               ) latest ON t.customer_phone = latest.customer_phone AND t.completed_time = latest.max_time
+               WHERE t.salon_id = ? AND t.status = 'COMPLETED'`,
+              [groupSalonId, ...phones, groupSalonId]
+            ),
+          ]);
+
+          const countMap = new Map<string, { count: number; lastVisitedAt: string | null }>();
+          for (const row of counts) {
+            countMap.set(row.customer_phone, {
+              count: Number(row.completed_count),
+              lastVisitedAt: toIsoStringSafe(row.last_visited_at),
+            });
+          }
+
+          const serviceMap = new Map<string, string>();
+          for (const row of lastServices) {
+            if (!serviceMap.has(row.customer_phone)) {
+              serviceMap.set(row.customer_phone, row.service_name);
+            }
+          }
+
+          for (const ticket of groupTickets) {
+            const stats = countMap.get(ticket.customerPhone);
+            const completedCount = stats?.count || 0;
+            ticket.visitCount = completedCount + 1;
+            ticket.lastVisitedAt = stats?.lastVisitedAt || null;
+            ticket.lastServiceName = serviceMap.get(ticket.customerPhone) || null;
+          }
+          continue;
+        } catch (err) {
+          console.warn('[QueueRepo] MySQL enrichTicketsIntelligence warning:', err);
+        }
+      }
+
+      enrichGroupInMemory(groupSalonId, groupTickets);
     }
+
     return tickets;
   },
 

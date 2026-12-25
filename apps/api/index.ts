@@ -57,7 +57,9 @@ if (process.env.NODE_ENV !== 'test') {
   await loadPlatformSettingsFromMySql();
   await authService.seedDefaultUsers();
   sweepMediaTempFiles();
-  jobQueue.startWorker(2000);
+  if (!process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0') {
+    jobQueue.startWorker(2000);
+  }
 } else {
   seedDemoData();
   await authService.seedDefaultUsers();

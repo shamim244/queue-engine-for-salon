@@ -4,8 +4,9 @@ import type { QueueJob, JobType, JobHandler, EnqueueOptions, WorkerStats } from 
 class JobQueueService {
   private handlers = new Map<string, JobHandler>();
   private inMemoryJobs = new Map<string, QueueJob>();
-  private workerTimer: ReturnType<typeof setInterval> | null = null;
+  private workerTimer: ReturnType<typeof setTimeout> | null = null;
   private isProcessing = false;
+  private isStopped = true;
 
   constructor() {
     // Default handlers can be registered later
@@ -92,22 +93,27 @@ class JobQueueService {
       try {
         const db = getDb();
         const nowSql = this.toMySqlDatetime(now.toISOString());
-        // Select next available pending job
+        // Select candidate pending jobs and atomically claim one across cluster workers
         const [rows] = await db.query<any[]>(
           `SELECT * FROM queue_jobs 
            WHERE status = 'PENDING' AND scheduled_for <= ? 
            ORDER BY scheduled_for ASC, created_at ASC 
-           LIMIT 1`,
+           LIMIT 5`,
           [nowSql]
         );
 
         if (rows && rows.length > 0) {
-          job = this.mapRowToJob(rows[0]);
-          await db.query(`UPDATE queue_jobs SET status = 'PROCESSING', updated_at = ? WHERE id = ?`, [
-            nowSql,
-            job.id,
-          ]);
-          job.status = 'PROCESSING';
+          for (const candidate of rows) {
+            const [claimRes]: any = await db.query(
+              `UPDATE queue_jobs SET status = 'PROCESSING', updated_at = ? WHERE id = ? AND status = 'PENDING'`,
+              [nowSql, candidate.id]
+            );
+            if ((claimRes?.affectedRows || 0) > 0) {
+              job = this.mapRowToJob(candidate);
+              job.status = 'PROCESSING';
+              break;
+            }
+          }
         }
       } catch (err: any) {
         // Fall back to memory
@@ -290,28 +296,44 @@ class JobQueueService {
 
   startWorker(intervalMs: number = 2000) {
     if (this.workerTimer) return;
-    this.workerTimer = setInterval(async () => {
-      if (this.isProcessing) return;
-      this.isProcessing = true;
-      try {
-        let hasMore = true;
-        let batchCount = 0;
-        // Process up to 10 jobs per tick to avoid event-loop hogging
-        while (hasMore && batchCount < 10) {
-          hasMore = await this.processNextJob();
-          if (hasMore) batchCount++;
+    this.isStopped = false;
+    const maxIdleDelayMs = intervalMs < 1000 ? intervalMs : Math.min(intervalMs * 5, 10000);
+    let currentDelayMs = intervalMs;
+
+    const scheduleNext = (delayMs: number) => {
+      if (this.isStopped) return;
+      this.workerTimer = setTimeout(runTick, delayMs);
+    };
+
+    const runTick = async () => {
+      if (this.isStopped) return;
+      let batchCount = 0;
+      if (!this.isProcessing) {
+        this.isProcessing = true;
+        try {
+          let hasMore = true;
+          // Process up to 10 jobs per tick to avoid event-loop hogging
+          while (hasMore && batchCount < 10) {
+            hasMore = await this.processNextJob();
+            if (hasMore) batchCount++;
+          }
+        } catch (err) {
+          console.warn('[JobQueue Worker Loop Error]', err);
+        } finally {
+          this.isProcessing = false;
         }
-      } catch (err) {
-        console.warn('[JobQueue Worker Loop Error]', err);
-      } finally {
-        this.isProcessing = false;
       }
-    }, intervalMs);
+      currentDelayMs = batchCount > 0 ? intervalMs : Math.min(Math.round(currentDelayMs * 1.5), maxIdleDelayMs);
+      scheduleNext(currentDelayMs);
+    };
+
+    scheduleNext(intervalMs);
   }
 
   stopWorker() {
+    this.isStopped = true;
     if (this.workerTimer) {
-      clearInterval(this.workerTimer);
+      clearTimeout(this.workerTimer);
       this.workerTimer = null;
     }
   }

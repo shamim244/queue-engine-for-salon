@@ -294,49 +294,116 @@ export interface SalonCacheEntry {
 export const salonCache = new Map<string, SalonCacheEntry>();
 export const CACHE_TTL_MS = 60000;
 
-export async function invalidateSalonCache(salonIdOrSlug?: string): Promise<void> {
+export function mapSalonRow(salonRow: any, stylistRows: any[] = [], serviceRows: any[] = []): Salon {
+  return {
+    id: salonRow.id,
+    organizationId: salonRow.organization_id || null,
+    name: salonRow.name,
+    slug: salonRow.slug,
+    phone: salonRow.phone,
+    operatingMode: salonRow.operating_mode,
+    countryCode: salonRow.country_code,
+    currency: salonRow.currency,
+    address: salonRow.address,
+    upiPaymentId: salonRow.upi_payment_id,
+    tagline: salonRow.tagline || undefined,
+    about: salonRow.about || undefined,
+    email: salonRow.email || undefined,
+    whatsappPhone: salonRow.whatsapp_phone || undefined,
+    googleMapsUrl: salonRow.google_maps_url || undefined,
+    instagramHandle: salonRow.instagram_handle || undefined,
+    operatingHours: salonRow.operating_hours || undefined,
+    amenities: typeof salonRow.amenities === 'string' ? JSON.parse(salonRow.amenities) : (salonRow.amenities || undefined),
+    announcement: salonRow.announcement || undefined,
+    announcementActive: Boolean(salonRow.announcement_active),
+    wifiSsid: salonRow.wifi_ssid || undefined,
+    wifiPassword: salonRow.wifi_password || undefined,
+    enableLoungeWifi: salonRow.enable_lounge_wifi !== undefined && salonRow.enable_lounge_wifi !== null ? Boolean(salonRow.enable_lounge_wifi) : true,
+    enableScreenWakeLock: salonRow.enable_screen_wake_lock !== undefined && salonRow.enable_screen_wake_lock !== null ? Boolean(salonRow.enable_screen_wake_lock) : true,
+    loyaltyEnabled: salonRow.loyalty_enabled !== undefined && salonRow.loyalty_enabled !== null ? Boolean(salonRow.loyalty_enabled) : true,
+    loyaltyStampGoal: salonRow.loyalty_stamp_goal ? Number(salonRow.loyalty_stamp_goal) : 6,
+    loyaltyRewardServiceId: salonRow.loyalty_reward_service_id || undefined,
+    loyaltyRewardServiceName: salonRow.loyalty_reward_service_name || undefined,
+    loyaltyCooldownHours: salonRow.loyalty_cooldown_hours ? Number(salonRow.loyalty_cooldown_hours) : 4,
+    loyaltyVoucherValidityDays: salonRow.loyalty_voucher_validity_days ? Number(salonRow.loyalty_voucher_validity_days) : 90,
+    loyaltyReferrerBonus: salonRow.loyalty_referrer_bonus !== undefined && salonRow.loyalty_referrer_bonus !== null ? Number(salonRow.loyalty_referrer_bonus) : 50,
+    loyaltyRefereeDiscount: salonRow.loyalty_referee_discount !== undefined && salonRow.loyalty_referee_discount !== null ? Number(salonRow.loyalty_referee_discount) : 50,
+    loyaltyRewardDescription: salonRow.loyalty_reward_description || 'Free Haircut or Beard Grooming',
+    timezone: salonRow.timezone || DEFAULT_TIMEZONE,
+    closingTime: salonRow.closing_time || DEFAULT_CLOSING_TIME,
+    autoExpireEnabled: salonRow.auto_expire_enabled !== undefined && salonRow.auto_expire_enabled !== null ? Boolean(salonRow.auto_expire_enabled) : true,
+    expiryOverrideEnabled: salonRow.expiry_override_enabled !== undefined && salonRow.expiry_override_enabled !== null ? Boolean(salonRow.expiry_override_enabled) : false,
+    createdAt: salonRow.created_at,
+    stylists: stylistRows.map((r: any) => ({
+      id: r.id,
+      salonId: r.salon_id,
+      name: r.name,
+      phone: r.phone,
+      isActive: Boolean(r.is_active),
+      historicalAvgDurationMinutes: r.historical_avg_duration_minutes,
+      customAvgDurationMinutes: r.custom_avg_duration_minutes || null,
+    })),
+    services: serviceRows.map((r: any) => ({
+      id: r.id,
+      salonId: r.salon_id,
+      name: r.name,
+      basePrice: Number(r.base_price),
+      estimatedDurationMinutes: Number(r.estimated_duration_minutes),
+      pricingType: r.pricing_type || 'FIXED',
+      isAddOn: Boolean(r.is_add_on),
+      icon: r.icon,
+    })),
+  };
+}
+
+export async function invalidateSalonCache(salonIdOrSlug?: string, pairedIdOrSlug?: string): Promise<void> {
   const promises: Promise<any>[] = [
     cacheService.del('salons:all'),
-    cacheService.delPattern('salons:*'),
   ];
 
-  if (!salonIdOrSlug) {
+  if (!salonIdOrSlug && !pairedIdOrSlug) {
     salonCache.clear();
     promises.push(cacheService.delPattern('salon:catalog:*'));
     await Promise.allSettled(promises);
     return;
   }
 
-  // Clear in-memory Map caches immediately
-  salonCache.delete(salonIdOrSlug);
-  promises.push(cacheService.del(`salon:catalog:${salonIdOrSlug}`));
+  const keysToEvict = new Set<string>();
+  const addKey = (key?: string | null) => {
+    if (key) keysToEvict.add(key);
+  };
 
-  const entry = salonCache.get(salonIdOrSlug);
-  if (entry) {
-    salonCache.delete(entry.salon.slug);
-    salonCache.delete(entry.salon.id);
-    promises.push(cacheService.del(`salon:catalog:${entry.salon.slug}`));
-    promises.push(cacheService.del(`salon:catalog:${entry.salon.id}`));
+  addKey(salonIdOrSlug);
+  addKey(pairedIdOrSlug);
+
+  // Read cached entries BEFORE deleting so paired id/slug eviction actually runs
+  for (const key of Array.from(keysToEvict)) {
+    const entry = salonCache.get(key);
+    if (entry) {
+      addKey(entry.salon.id);
+      addKey(entry.salon.slug);
+    }
   }
 
   for (const [key, val] of salonCache.entries()) {
-    if (val.salon.id === salonIdOrSlug || val.salon.slug === salonIdOrSlug) {
-      salonCache.delete(key);
-      promises.push(cacheService.del(`salon:catalog:${key}`));
+    if (keysToEvict.has(val.salon.id) || keysToEvict.has(val.salon.slug)) {
+      addKey(key);
+      addKey(val.salon.id);
+      addKey(val.salon.slug);
     }
   }
 
   // Also check memoryStore to invalidate both id and slug
-  const memorySalon = memoryStore.salons.get(salonIdOrSlug);
-  if (memorySalon) {
-    salonCache.delete(memorySalon.slug);
-    salonCache.delete(memorySalon.id);
-    promises.push(cacheService.del(`salon:catalog:${memorySalon.slug}`));
-    promises.push(cacheService.del(`salon:catalog:${memorySalon.id}`));
+  for (const key of Array.from(keysToEvict)) {
+    const memorySalon = memoryStore.salons.get(key);
+    if (memorySalon) {
+      addKey(memorySalon.id);
+      addKey(memorySalon.slug);
+    }
   }
 
   // Cross-reference MySQL to guarantee both id and slug keys are purged in distributed cache
-  if (isMySqlConnected) {
+  if (isMySqlConnected && salonIdOrSlug) {
     try {
       const db = getDb();
       const [rows]: any = await db.query(
@@ -344,12 +411,15 @@ export async function invalidateSalonCache(salonIdOrSlug?: string): Promise<void
         [salonIdOrSlug, salonIdOrSlug]
       );
       if (Array.isArray(rows) && rows.length > 0) {
-        salonCache.delete(rows[0].id);
-        salonCache.delete(rows[0].slug);
-        promises.push(cacheService.del(`salon:catalog:${rows[0].id}`));
-        promises.push(cacheService.del(`salon:catalog:${rows[0].slug}`));
+        addKey(rows[0].id);
+        addKey(rows[0].slug);
       }
     } catch {}
+  }
+
+  for (const key of keysToEvict) {
+    salonCache.delete(key);
+    promises.push(cacheService.del(`salon:catalog:${key}`));
   }
 
   await Promise.allSettled(promises);

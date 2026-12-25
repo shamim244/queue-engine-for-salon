@@ -1,6 +1,6 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { Organization, SubscriptionTier, Salon } from '../../engine/types';
-import { memoryStore } from './store';
+import { memoryStore, mapSalonRow, resolveSalonExpiryPolicy } from './store';
 import { planRepo } from './plan.repo';
 
 export const organizationRepo = {
@@ -150,6 +150,46 @@ export const organizationRepo = {
   },
 
   async getSalonsByOrganizationId(orgId: string, getAllSalonsFn: () => Promise<Salon[]>): Promise<Salon[]> {
+    if (isMySqlConnected) {
+      const db = getDb();
+      const [salonRows]: any = await db.query(
+        'SELECT * FROM salons WHERE organization_id = ?',
+        [orgId]
+      );
+      if (!Array.isArray(salonRows) || salonRows.length === 0) return [];
+
+      const salonIds = salonRows.map((r: any) => r.id);
+      const placeholders = salonIds.map(() => '?').join(', ');
+      const [[stylistRows], [serviceRows]]: any = await Promise.all([
+        db.query(`SELECT * FROM stylists WHERE is_active = TRUE AND salon_id IN (${placeholders})`, salonIds),
+        db.query(`SELECT * FROM services WHERE salon_id IN (${placeholders})`, salonIds),
+      ]);
+
+      const stylistsBySalon = new Map<string, any[]>();
+      for (const st of stylistRows || []) {
+        const list = stylistsBySalon.get(st.salon_id) || [];
+        list.push(st);
+        stylistsBySalon.set(st.salon_id, list);
+      }
+
+      const servicesBySalon = new Map<string, any[]>();
+      for (const srv of serviceRows || []) {
+        const list = servicesBySalon.get(srv.salon_id) || [];
+        list.push(srv);
+        servicesBySalon.set(srv.salon_id, list);
+      }
+
+      return salonRows.map((row: any) => {
+        const salon = mapSalonRow(
+          row,
+          stylistsBySalon.get(row.id) || [],
+          servicesBySalon.get(row.id) || []
+        );
+        salon.effectiveExpiryPolicy = resolveSalonExpiryPolicy(salon);
+        return salon;
+      });
+    }
+
     const all = await getAllSalonsFn();
     return all.filter((s) => s.organizationId === orgId);
   },

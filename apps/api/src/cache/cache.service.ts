@@ -129,6 +129,15 @@ export class InMemoryCacheAdapter implements CacheAdapter {
   }
 }
 
+const INCR_WITH_TTL_LUA = `
+local current = redis.call('INCR', KEYS[1])
+local ttl = tonumber(ARGV[1])
+if ttl and ttl > 0 and (current == 1 or redis.call('TTL', KEYS[1]) == -1) then
+  redis.call('EXPIRE', KEYS[1], ttl)
+end
+return current
+`;
+
 /**
  * 2. Enterprise Redis Cache Adapter
  * Handles network connections, automatic retries, and offline degradation.
@@ -150,29 +159,27 @@ export class RedisCacheAdapter implements CacheAdapter {
         connectTimeout: 2000,
         maxRetriesPerRequest: 1,
         retryStrategy: (times) => {
-          if (times > 3) {
-            if (!this.hasLoggedWarning) {
-              console.warn('⚠️ [Cache Engine] Redis connection failed. Operating seamlessly on In-Memory fallback cache.');
-              this.hasLoggedWarning = true;
-            }
-            return null;
+          if (times === 4 && !this.hasLoggedWarning) {
+            console.warn('⚠️ [Cache Engine] Redis connection failed. Retrying with backoff on In-Memory fallback cache.');
+            this.hasLoggedWarning = true;
           }
-          return Math.min(times * 300, 1500);
+          const base = Math.min(200 * Math.pow(2, Math.min(times, 8)), 15000);
+          const jitter = Math.floor(Math.random() * 500);
+          return Math.min(base + jitter, 15000);
         },
       });
 
       this.client.on('connect', () => {
+        this.hasLoggedWarning = false;
+      });
+
+      this.client.on('ready', () => {
         this.isConnected = true;
         this.hasLoggedWarning = false;
         console.log('⚡ [Cache Engine] Connected to Redis successfully.');
       });
 
-      this.client.on('ready', () => {
-        this.isConnected = true;
-      });
-
       this.client.on('error', (err) => {
-        this.isConnected = false;
         if (!this.hasLoggedWarning) {
           console.warn(`⚠️ [Cache Engine] Redis error: ${err.message}. Seamlessly falling back to In-Memory cache.`);
           this.hasLoggedWarning = true;
@@ -183,8 +190,11 @@ export class RedisCacheAdapter implements CacheAdapter {
         this.isConnected = false;
       });
 
-      this.client.connect().catch((err) => {
+      this.client.on('end', () => {
         this.isConnected = false;
+      });
+
+      this.client.connect().catch((err) => {
         if (!this.hasLoggedWarning) {
           console.warn(`⚠️ [Cache Engine] Redis offline (${err.message}). Using In-Memory fallback.`);
           this.hasLoggedWarning = true;
@@ -197,7 +207,7 @@ export class RedisCacheAdapter implements CacheAdapter {
   }
 
   isAvailable(): boolean {
-    return this.isConnected && this.client !== null;
+    return this.isConnected && this.client !== null && this.client.status === 'ready';
   }
 
   async get<T>(key: string): Promise<T | null> {
@@ -209,7 +219,6 @@ export class RedisCacheAdapter implements CacheAdapter {
       }
       return null;
     } catch {
-      this.isConnected = false;
       return null;
     }
   }
@@ -224,7 +233,7 @@ export class RedisCacheAdapter implements CacheAdapter {
         await this.client.set(key, payload);
       }
     } catch {
-      this.isConnected = false;
+      // Transient command error; ioredis events manage connection state
     }
   }
 
@@ -232,32 +241,24 @@ export class RedisCacheAdapter implements CacheAdapter {
     if (!this.isAvailable() || !this.client) {
       throw new Error('Redis unavailable');
     }
-    try {
-      const payload = JSON.stringify(value);
-      const res = ttlSeconds && ttlSeconds > 0
-        ? await this.client.set(key, payload, 'EX', ttlSeconds, 'NX')
-        : await this.client.set(key, payload, 'NX');
-      return res === 'OK';
-    } catch (err) {
-      this.isConnected = false;
-      throw err;
-    }
+    const payload = JSON.stringify(value);
+    const res = ttlSeconds && ttlSeconds > 0
+      ? await this.client.set(key, payload, 'EX', ttlSeconds, 'NX')
+      : await this.client.set(key, payload, 'NX');
+    return res === 'OK';
   }
 
   async incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
     if (!this.isAvailable() || !this.client) {
       throw new Error('Redis unavailable');
     }
-    try {
-      const val = await this.client.incr(key);
-      if (val === 1 && ttlSeconds > 0) {
-        await this.client.expire(key, ttlSeconds);
-      }
-      return val;
-    } catch (err) {
-      this.isConnected = false;
-      throw err;
-    }
+    const val = await this.client.eval(
+      INCR_WITH_TTL_LUA,
+      1,
+      key,
+      Math.max(0, Math.floor(ttlSeconds))
+    );
+    return Number(val);
   }
 
   async del(key: string): Promise<void> {
@@ -265,7 +266,7 @@ export class RedisCacheAdapter implements CacheAdapter {
     try {
       await this.client.del(key);
     } catch {
-      this.isConnected = false;
+      // Transient command error; ioredis events manage connection state
     }
   }
 
@@ -287,7 +288,7 @@ export class RedisCacheAdapter implements CacheAdapter {
         await Promise.all(pendingDeletes);
       }
     } catch {
-      this.isConnected = false;
+      // Transient command error; ioredis events manage connection state
     }
   }
 
@@ -296,7 +297,7 @@ export class RedisCacheAdapter implements CacheAdapter {
     try {
       await this.client.flushdb();
     } catch {
-      this.isConnected = false;
+      // Transient command error; ioredis events manage connection state
     }
   }
 
