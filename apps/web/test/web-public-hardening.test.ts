@@ -140,6 +140,8 @@ describe("Wave C: Public Web Security & Reliability Hardening", () => {
     it("attaches x-partner-id and partner token ONLY on partner endpoints", async () => {
       expect(isPartnerEndpoint("/api/v1/partners/me")).toBe(true);
       expect(isPartnerEndpoint("/api/partners/stats?x=1")).toBe(true);
+      expect(isPartnerEndpoint("/api/v1/admin/partners")).toBe(false);
+      expect(isPartnerEndpoint("/api/v1/admin/partners/123/payouts")).toBe(false);
       expect(isPartnerEndpoint("/api/salons/partnerships")).toBe(false);
       expect(isPartnerEndpoint("/api/queue/active/123")).toBe(false);
 

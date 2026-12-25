@@ -158,7 +158,7 @@ describe("Frontend Web Library & Primitives", () => {
       }
     });
 
-    it("should automatically retry transient 502 Bad Gateway responses and succeed on retry", async () => {
+    it("should automatically retry transient 502 Bad Gateway responses for idempotent GET requests", async () => {
       const originalFetch = globalThis.fetch;
       let callCount = 0;
       globalThis.fetch = async () => {
@@ -176,7 +176,7 @@ describe("Frontend Web Library & Primitives", () => {
       };
 
       try {
-        const result = await apiClient.post("/api/loyalty/salon-settings", { test: true });
+        const result = await apiClient.get("/api/loyalty/salon-settings");
         expect(callCount).toBe(2);
         expect((result as any).success).toBe(true);
       } finally {

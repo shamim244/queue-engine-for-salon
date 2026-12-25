@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { partnerApi } from "@/lib/partner-api";
+import { resolveAuthRedirect } from "@/components/auth-guard";
 import { AuthCardLayout } from "@/components/auth/auth-card-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,7 +75,8 @@ function PartnerLoginForm() {
       });
 
       if (res.success && res.token) {
-        const dest = redirectParam && redirectParam.startsWith("/partner") ? redirectParam : "/partner";
+        const safeDest = resolveAuthRedirect(redirectParam, "/partner");
+        const dest = safeDest.startsWith("/partner") ? safeDest : "/partner";
         router.push(dest);
       } else {
         if (res.message?.includes("No password configured") || (res as any).code === "PASSWORD_NOT_SET") {

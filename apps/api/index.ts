@@ -57,7 +57,10 @@ if (process.env.NODE_ENV !== 'test') {
   await loadPlatformSettingsFromMySql();
   await authService.seedDefaultUsers();
   sweepMediaTempFiles();
-  if (!process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0') {
+  const isJobWorker =
+    process.env.JOB_WORKER !== '0' &&
+    (!process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0');
+  if (isJobWorker) {
     jobQueue.startWorker(2000);
   }
 } else {

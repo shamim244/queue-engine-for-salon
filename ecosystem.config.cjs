@@ -8,6 +8,7 @@ module.exports = {
       env: {
         PORT: 3001,
         NODE_ENV: "production",
+        JOB_WORKER: "1",
       },
       max_memory_restart: "400M",
       restart_delay: 2000,
@@ -20,6 +21,7 @@ module.exports = {
       env: {
         PORT: 3002,
         NODE_ENV: "production",
+        JOB_WORKER: "0",
       },
       max_memory_restart: "400M",
       restart_delay: 2000,

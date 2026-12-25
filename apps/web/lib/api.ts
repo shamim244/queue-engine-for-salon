@@ -730,6 +730,7 @@ export function isPartnerEndpoint(endpoint: string): boolean {
   } catch {
     path = endpoint.split("?")[0].split("#")[0];
   }
+  if (/\/admin(?:\/|$)/.test(path)) return false;
   return /(?:^|\/)partners(?:\/|$)/.test(path);
 }
 

@@ -40,10 +40,10 @@ describe("Home Page & Developer Launcher Routing", () => {
       expect(html).toContain("/s/ramesh-barber/tv");
       expect(html).toContain("/me");
 
-      // Demo credentials displayed for testers
-      expect(html).toContain("admin / Admin@123");
-      expect(html).toContain("aura_owner / Aura@123");
-      expect(html).toContain("ramesh / Ramesh@123");
+      // Plaintext demo credentials must never be embedded in client/route output
+      expect(html).not.toContain("Admin@123");
+      expect(html).not.toContain("Aura@123");
+      expect(html).not.toContain("Ramesh@123");
     });
   });
 

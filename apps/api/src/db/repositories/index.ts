@@ -67,8 +67,11 @@ export const repository = {
   // Stylists
   addStylist: (salonId: string, params: Parameters<typeof stylistRepo.addStylist>[1]) =>
     stylistRepo.addStylist(salonId, params),
-  updateStylistPreference: (stylistId: string, updates: Parameters<typeof stylistRepo.updateStylistPreference>[1]) =>
-    stylistRepo.updateStylistPreference(stylistId, updates),
+  updateStylistPreference: (
+    stylistId: string,
+    updates: Parameters<typeof stylistRepo.updateStylistPreference>[1],
+    salonId?: string
+  ) => stylistRepo.updateStylistPreference(stylistId, updates, salonId),
   getStylistServiceDurations: (stylistId: string) =>
     stylistRepo.getStylistServiceDurations(stylistId),
   saveStylistServiceDurations: (salonId: string, stylistId: string, overrides: Record<string, number | null>) =>
