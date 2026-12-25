@@ -69,3 +69,17 @@ This document establishes permanent architectural rules and memory for the `queu
 - **Financial & Double-Entry Integrity:**
   - Wallet balances, withdrawal limits, and commission calculations must be guarded by anti-fraud qualifications, atomic balance checks, and idempotent database transactions.
 
+---
+
+## 9. Primary Project Goals & Deferred Ops Backlog (Token-Efficient Reference)
+- **Top Priorities (Always Evaluate Every Change Against These):**
+  1. **Security:** Fail-closed RBAC, multi-tenant isolation, XSS/injection blocks, safe uploads, and zero leaked secrets.
+  2. **Data Protection:** Atomic financial/queue state, MySQL transaction safety, EXIF/PII scrubbing, and strict access boundaries.
+  3. **Feature Velocity & Gap Closure:** Complete missing workflows and fix logic flaws surfaced by testing or early salons.
+  4. **Low Token / Resource Footprint:** Prefer modular edits, centralized helpers, targeted reads, and automated checks over repetitive manual loops.
+- **Deferred Pre-Scale Ops (Execute at Feature Freeze / Final Hardening):**
+  - Automated daily MySQL backup + off-host retention.
+  - Automated VPS PM2/Nginx log rotation (`logrotate`).
+  - Lightweight non-blocking async event telemetry (beacon/queued batching without blocking UI main thread).
+
+
