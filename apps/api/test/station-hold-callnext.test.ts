@@ -3,12 +3,17 @@ import { Elysia } from 'elysia';
 import { queueRoutes } from '../src/routes/queue.routes';
 import { queueEngine } from '../src/engine/queue-engine';
 import { repository, seedDemoData } from '../src/db/repository';
+import { authService } from '../src/auth/auth-service';
 
 describe('Staff Station Hold & Call Next Workflow Suite', () => {
   const app = new Elysia().use(queueRoutes);
+  let staffToken = '';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     seedDemoData();
+    await authService.seedDefaultUsers();
+    const staffAuth = await authService.authenticateUser('ramesh', 'Ramesh@123');
+    staffToken = staffAuth!.session.token;
   });
 
   it('should mark current ticket as SOFT_BUMPED and summon the next waiting client atomically', async () => {
@@ -37,7 +42,10 @@ describe('Staff Station Hold & Call Next Workflow Suite', () => {
     const res = await app.handle(
       new Request('http://localhost/api/queue/hold-and-call-next', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
+        },
         body: JSON.stringify({
           salonId: t1.salonId,
           currentTicketId: t1.id,

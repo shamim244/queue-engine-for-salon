@@ -8,6 +8,7 @@ import { securityRepo } from '../db/repositories/security.repo';
 import { parseAndValidateMobile } from '../security/phone-validator';
 import { extractSessionToken, requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
 import { cacheService } from '../cache/cache.service';
+import type { QueueTicket, Salon, UserRole } from '../engine/types';
 import {
   ACTIVE_QUEUE_STATUSES,
   TERMINAL_QUEUE_STATUSES,
@@ -64,6 +65,65 @@ async function resolveOptionalAuth(headers: any, cookie: any): Promise<Authentic
   const token = extractSessionToken(headers, cookie);
   if (!token) return null;
   return await authService.validateSession(token);
+}
+
+const STATION_STAFF_ROLES: UserRole[] = [
+  'STAFF',
+  'SALON_OWNER',
+  'BRANCH_MANAGER',
+  'SUPER_ADMIN',
+];
+
+async function requireSalonStaffBySalonId(
+  salonIdOrSlug: string,
+  headers: any,
+  cookie: any,
+  set: any
+): Promise<
+  | { ok: true; user: AuthenticatedUser; salonId: string; salon: Salon | null }
+  | { ok: false; body: { success: false; message: string } }
+> {
+  const guard = await requireAuthRole(headers, cookie, set, STATION_STAFF_ROLES);
+  if (!guard.ok) return guard;
+
+  const salon =
+    (await repository.getSalonById(salonIdOrSlug).catch(() => null)) ||
+    (await repository.getSalonBySlug(salonIdOrSlug).catch(() => null));
+  const targetSalonId = salon?.id || salonIdOrSlug;
+
+  if (!isAuthorizedSalonStaff(guard.user, targetSalonId, salon)) {
+    set.status = 403;
+    return { ok: false, body: { success: false, message: 'Forbidden: Cross-tenant access denied' } };
+  }
+
+  return { ok: true, user: guard.user, salonId: targetSalonId, salon };
+}
+
+async function requireSalonStaffByTicketId(
+  ticketId: string,
+  headers: any,
+  cookie: any,
+  set: any
+): Promise<
+  | { ok: true; user: AuthenticatedUser; ticket: QueueTicket; salon: Salon | null }
+  | { ok: false; body: { success: false; message: string } }
+> {
+  const guard = await requireAuthRole(headers, cookie, set, STATION_STAFF_ROLES);
+  if (!guard.ok) return guard;
+
+  const ticket = await repository.getTicketById(ticketId);
+  if (!ticket) {
+    set.status = 404;
+    return { ok: false, body: { success: false, message: 'Ticket not found' } };
+  }
+
+  const salon = await repository.getSalonById(ticket.salonId).catch(() => null);
+  if (!isAuthorizedSalonStaff(guard.user, ticket.salonId, salon)) {
+    set.status = 403;
+    return { ok: false, body: { success: false, message: 'Forbidden: Cross-tenant access denied' } };
+  }
+
+  return { ok: true, user: guard.user, ticket, salon };
 }
 
 async function handleDoNotExpireOverride(params: {
@@ -192,12 +252,27 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
           }
 
           if (existingActive) {
+            const isMine = isCallerTicketOwner(auth, existingActive);
+            const canViewPii = isAuthorizedSalonStaff(auth, salon.id, salon) || isMine;
+            const stylistName = existingActive.stylistId
+              ? salon.stylists.find((s) => s.id === existingActive.stylistId)?.name || null
+              : null;
+            const sanitizedActive = sanitizeTicketForCaller(
+              {
+                ...existingActive,
+                position: existingActive.positionInQueue,
+                createdAt: (existingActive as any).createdAt || existingActive.checkInTime,
+                ...(stylistName ? { stylistName } : {}),
+              },
+              canViewPii,
+              isMine
+            );
             set.status = 409;
             return {
               success: false,
               code: 'DUPLICATE_ACTIVE_TICKET',
               message: 'You already have an active queue ticket at this salon.',
-              activeTicket: existingActive,
+              activeTicket: sanitizedActive,
             };
           }
 
@@ -386,13 +461,16 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 3b. Get Staff Daily/Weekly/Monthly Work Report & Analytics
-  .get('/staff-report/:salonId', async ({ params, query }) => {
+  .get('/staff-report/:salonId', async ({ params, query, headers, cookie, set }) => {
+    const authCheck = await requireSalonStaffBySalonId(params.salonId, headers as any, cookie as any, set);
+    if (!authCheck.ok) return authCheck.body;
+
     const stylistId = (query as any)?.stylistId;
     const timeframe = (query as any)?.timeframe || 'day';
     const date = (query as any)?.date;
     const startDate = (query as any)?.startDate;
     const endDate = (query as any)?.endDate;
-    return await repository.getStaffDailyReport(params.salonId, stylistId, timeframe, { date, startDate, endDate });
+    return await repository.getStaffDailyReport(authCheck.salonId, stylistId, timeframe, { date, startDate, endDate });
   })
 
   // 4. Get Ticket Details by ID
@@ -417,22 +495,17 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 5. Barber 1-Tap [CALL NEXT]
-  .post('/call-next', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/call-next', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      let effectiveStylistId = (body as { salonId: string; stylistId?: string }).stylistId;
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot execute barber station operations' };
-        }
-        if (auth && auth.role === 'STAFF' && !effectiveStylistId && auth.staffId) {
-          effectiveStylistId = auth.staffId;
-        }
+      const authCheck = await requireSalonStaffBySalonId(body.salonId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
+
+      let effectiveStylistId = body.stylistId;
+      if (authCheck.user.role === 'STAFF' && !effectiveStylistId && authCheck.user.staffId) {
+        effectiveStylistId = authCheck.user.staffId;
       }
-      const { salonId } = body as { salonId: string; stylistId?: string };
-      const ticket = await queueEngine.callNext(salonId, effectiveStylistId);
+
+      const ticket = await queueEngine.callNext(authCheck.salonId, effectiveStylistId);
       if (!ticket) {
         return { success: false, message: 'No waiting clients in queue' };
       }
@@ -450,22 +523,17 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 6. Seat Customer in Chair
-  .post('/seat', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/seat', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      let effectiveStylistId = (body as { ticketId: string; stylistId?: string }).stylistId;
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot execute barber station operations' };
-        }
-        if (auth && auth.role === 'STAFF' && !effectiveStylistId && auth.staffId) {
-          effectiveStylistId = auth.staffId;
-        }
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
+
+      let effectiveStylistId = body.stylistId;
+      if (authCheck.user.role === 'STAFF' && !effectiveStylistId && authCheck.user.staffId) {
+        effectiveStylistId = authCheck.user.staffId;
       }
-      const { ticketId } = body as { ticketId: string; stylistId?: string };
-      const ticket = await queueEngine.seatCustomer(ticketId, effectiveStylistId);
+
+      const ticket = await queueEngine.seatCustomer(body.ticketId, effectiveStylistId);
       if (!ticket) {
         set.status = 404;
         return { success: false, message: 'Ticket not found' };
@@ -484,18 +552,10 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 7. Finish Service & Log Payment (Cash or Online) - Restricted strictly to Staff / Barber Station
-  .post('/finish', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/finish', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (!token) {
-        set.status = 401;
-        return { success: false, message: 'Authentication required: Only authorized staff or salon owners can execute checkout operations' };
-      }
-      const auth = await authService.validateSession(token);
-      if (!auth || (auth.role !== 'STAFF' && auth.role !== 'SALON_OWNER' && auth.role !== 'SUPER_ADMIN')) {
-        set.status = 403;
-        return { success: false, message: 'Forbidden: Only authorized staff or salon owners can execute checkout operations' };
-      }
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
 
       const { ticketId, paymentStatus, paymentAmount, couponCode, couponDiscount } = body as {
         ticketId: string;
@@ -504,17 +564,6 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         couponCode?: string;
         couponDiscount?: number;
       };
-
-      const existing = await repository.getTicketById(ticketId);
-      if (!existing) {
-        set.status = 404;
-        return { success: false, message: 'Ticket not found' };
-      }
-
-      if (auth.role !== 'SUPER_ADMIN' && auth.salonId && auth.salonId !== existing.salonId) {
-        set.status = 403;
-        return { success: false, message: 'Forbidden: Cannot finish tickets from another salon' };
-      }
 
       const ticket = await queueEngine.finishService(ticketId, paymentStatus, paymentAmount, couponCode, couponDiscount);
       if (!ticket) {
@@ -538,18 +587,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8. 3-Minute Soft Bump (No-show grace hold)
-  .post('/soft-bump', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/soft-bump', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot execute barber station operations' };
-        }
-      }
-      const { ticketId } = body as { ticketId: string };
-      const ticket = await queueEngine.softBump(ticketId);
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
+
+      const ticket = await queueEngine.softBump(body.ticketId);
       if (!ticket) {
         set.status = 404;
         return { success: false, message: 'Ticket not found' };
@@ -567,22 +610,26 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.05 Hold Spot & Call Next Ticket (Atomic)
-  .post('/hold-and-call-next', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/hold-and-call-next', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot execute barber station operations' };
-        }
+      const authCheck = await requireSalonStaffBySalonId(body.salonId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
+
+      const currentTicket = await repository.getTicketById(body.currentTicketId);
+      if (!currentTicket) {
+        set.status = 404;
+        return { success: false, message: 'Ticket not found' };
       }
-      const { salonId, currentTicketId, stylistId } = body as {
-        salonId: string;
-        currentTicketId: string;
-        stylistId?: string;
-      };
-      const result = await queueEngine.holdAndCallNext({ salonId, currentTicketId, stylistId });
+      if (currentTicket.salonId !== authCheck.salonId) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+      }
+
+      const result = await queueEngine.holdAndCallNext({
+        salonId: authCheck.salonId,
+        currentTicketId: body.currentTicketId,
+        stylistId: body.stylistId,
+      });
       return { success: true, ...result };
     } catch (err: any) {
       console.error('[queueRoutes:hold-and-call-next] Error:', err);
@@ -598,18 +645,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.1 Summon Specific Ticket (Front Desk 1-Tap)
-  .post('/summon', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/summon', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot execute barber station operations' };
-        }
-      }
-      const { ticketId, stylistId } = body as { ticketId: string; stylistId?: string };
-      const ticket = await queueEngine.summonTicket(ticketId, stylistId);
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
+
+      const ticket = await queueEngine.summonTicket(body.ticketId, body.stylistId);
       if (!ticket) {
         set.status = 404;
         return { success: false, message: 'Ticket not found' };
@@ -730,22 +771,16 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.35 1-Tap Chair Handover / Transfer to Another Barber Chair
-  .post('/transfer-chair', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/transfer-chair', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot transfer salon chairs' };
-        }
-      }
-      const { ticketId, targetStylistId, reason } = body as {
-        ticketId: string;
-        targetStylistId: string;
-        reason?: string;
-      };
-      const ticket = await queueEngine.transferChair({ ticketId, targetStylistId, reason });
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
+
+      const ticket = await queueEngine.transferChair({
+        ticketId: body.ticketId,
+        targetStylistId: body.targetStylistId,
+        reason: body.reason,
+      });
       return { success: true, ticket };
     } catch (err: any) {
       console.error('[queueRoutes:transfer-chair] Error:', err);
@@ -888,32 +923,14 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.7 Update Ticket Grooming Notes & Tags (Barber Chair-side Customization)
-  .post('/update-notes', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/update-notes', async ({ body, headers, cookie, set }) => {
     try {
-      const { ticketId, notes, groomingTags } = body as {
-        ticketId: string;
-        notes?: string;
-        groomingTags?: string[];
-      };
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
 
-      const existing = await repository.getTicketById(ticketId);
-      if (!existing) {
-        set.status = 404;
-        return { success: false, message: 'Ticket not found' };
-      }
-
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot edit barber grooming tags' };
-        }
-      }
-
-      const updated = await queueEngine.updateTicketNotes(ticketId, {
-        notes,
-        groomingTags,
+      const updated = await queueEngine.updateTicketNotes(body.ticketId, {
+        notes: body.notes,
+        groomingTags: body.groomingTags,
       });
       return { success: true, ticket: updated };
     } catch (err: any) {
@@ -930,25 +947,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 8.6 Mark No-Show (Barber / Staff marks customer absent)
-  .post('/no-show', async ({ body, headers, cookie: { engine_session }, set }) => {
+  .post('/no-show', async ({ body, headers, cookie, set }) => {
     try {
-      const token = headers.authorization?.replace(/^Bearer\s+/i, '') || (engine_session ? engine_session.value : null);
-      if (token) {
-        const auth = await authService.validateSession(token);
-        if (auth && auth.role === 'CUSTOMER') {
-          set.status = 403;
-          return { success: false, message: 'Forbidden: Customers cannot mark no-show' };
-        }
-      }
+      const authCheck = await requireSalonStaffByTicketId(body.ticketId, headers as any, cookie as any, set);
+      if (!authCheck.ok) return authCheck.body;
 
-      const { ticketId, reason } = body as { ticketId: string; reason?: string };
-      const existing = await repository.getTicketById(ticketId);
-      if (!existing) {
-        set.status = 404;
-        return { success: false, message: 'Ticket not found' };
-      }
-
-      const updated = await queueEngine.markNoShow(ticketId, reason);
+      const updated = await queueEngine.markNoShow(body.ticketId, body.reason);
       return { success: true, ticket: updated };
     } catch (err: any) {
       console.error('[queueRoutes:no-show] Error:', err);
@@ -963,8 +967,40 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   })
 
   // 9. Inspect WhatsApp Notifications Simulator
-  .get('/notifications', ({ query }) => {
-    return notificationService.getRecentNotifications(query.salonId as string | undefined);
+  .get('/notifications', async ({ query, headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, STATION_STAFF_ROLES);
+    if (!guard.ok) return guard.body;
+
+    const auth = guard.user;
+    const requestedSalonId = typeof query?.salonId === 'string' ? query.salonId.trim() : '';
+
+    if (requestedSalonId) {
+      const salon =
+        (await repository.getSalonById(requestedSalonId).catch(() => null)) ||
+        (await repository.getSalonBySlug(requestedSalonId).catch(() => null));
+      const targetSalonId = salon?.id || requestedSalonId;
+      if (!isAuthorizedSalonStaff(auth, targetSalonId, salon)) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+      }
+      return notificationService.getRecentNotifications(targetSalonId);
+    }
+
+    if (auth.role === 'SUPER_ADMIN') {
+      return notificationService.getRecentNotifications(undefined);
+    }
+
+    const allSalons = await repository.getAllSalons();
+    const authorizedIds = new Set(
+      allSalons
+        .filter((s) => isAuthorizedSalonStaff(auth, s.id, s))
+        .map((s) => s.id)
+    );
+    if (auth.salonId) authorizedIds.add(auth.salonId);
+    if (authorizedIds.size === 0) return [];
+    return notificationService
+      .getRecentNotifications(undefined)
+      .filter((n) => authorizedIds.has(n.salonId));
   })
 
   // 10. Get Customer Tickets, Active Waiting Ticket & Visit History (/me portal)
