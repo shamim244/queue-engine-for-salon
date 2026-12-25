@@ -329,7 +329,7 @@ export function sweepMediaTempFiles(maxTmpAgeMs = 15 * 60 * 1000): {
       const full = path.join(dir, entry.name);
       try {
         const stat = fs.statSync(full);
-        if (now - stat.mtimeMs >= maxTmpAgeMs) {
+        if (maxTmpAgeMs <= 0 || now - stat.mtimeMs >= maxTmpAgeMs) {
           reclaimedBytes += stat.size;
           fs.unlinkSync(full);
           removedTempFiles++;
