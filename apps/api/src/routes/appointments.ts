@@ -31,6 +31,11 @@ function maskPhoneNumber(phone?: string | null): string {
   return `${'*'.repeat(trimmed.length - 4)}${trimmed.slice(-4)}`;
 }
 
+function normalizePhoneLast10(phone?: string | null): string {
+  if (!phone || typeof phone !== 'string') return '';
+  return phone.replace(/\D/g, '').slice(-10);
+}
+
 async function resolveOptionalAuth(
   headers: Record<string, string | undefined>,
   cookie?: Record<string, { value?: unknown }>
@@ -268,28 +273,60 @@ export const appointmentRoutes = new Elysia()
   })
 
   // 1c. Get Customer Appointments by Phone (for /me Portal and Mobile Booking Passes)
-  .get('/api/v1/customer/appointments', async ({ query, set }) => {
+  .get('/api/v1/customer/appointments', async ({ query, headers, cookie, set }) => {
+    const guard = await requireAuthRole(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set,
+      ['CUSTOMER', 'STAFF', 'SALON_OWNER', 'BRANCH_MANAGER', 'SUPER_ADMIN']
+    );
+    if (!guard.ok) return guard.body;
+
     const phone = query.phone as string | undefined;
-    if (!phone) {
+    if (!phone || !phone.trim()) {
       set.status = 400;
       return { success: false, error: 'Customer phone number is required' };
     }
 
-    const cleanPhone = phone.replace(/\D/g, '').slice(-10) || phone.trim();
+    const queryLast10 = normalizePhoneLast10(phone);
+    const authLast10 = normalizePhoneLast10(guard.user.phone);
+    const isSelfCustomerPhone = Boolean(authLast10 && queryLast10 && authLast10 === queryLast10);
+
+    if (guard.user.role === 'CUSTOMER' && !isSelfCustomerPhone) {
+      set.status = 403;
+      return { success: false, error: 'Forbidden: Cross-customer appointment lookup denied' };
+    }
+
+    const cleanPhone = queryLast10 || phone.trim();
     const appointments = await repository.getAppointments({ phone: cleanPhone });
 
-    // Enrich with salon metadata (name, slug, address)
-    const enriched = await Promise.all(
-      appointments.map(async (appt) => {
-        const salon = await repository.getSalonById(appt.salonId);
-        return {
-          ...appt,
-          salonName: salon?.name || 'Salon',
-          salonSlug: salon?.slug || '',
-          salonAddress: salon?.address || '',
-        };
-      })
-    );
+    // Enrich with salon metadata (name, slug, address); scope non-super-admin staff/owners to authorized salons unless querying own phone
+    const salonCacheMap = new Map<string, Salon | null>();
+    const enriched: Array<Appointment & { salonName: string; salonSlug: string; salonAddress: string }> = [];
+
+    for (const appt of appointments) {
+      let salon = salonCacheMap.get(appt.salonId);
+      if (salon === undefined) {
+        salon = await repository.getSalonById(appt.salonId);
+        salonCacheMap.set(appt.salonId, salon);
+      }
+
+      if (
+        guard.user.role !== 'SUPER_ADMIN' &&
+        guard.user.role !== 'CUSTOMER' &&
+        !isSelfCustomerPhone &&
+        !isAuthorizedSalonStaff(guard.user, appt.salonId, salon)
+      ) {
+        continue;
+      }
+
+      enriched.push({
+        ...appt,
+        salonName: salon?.name || 'Salon',
+        salonSlug: salon?.slug || '',
+        salonAddress: salon?.address || '',
+      });
+    }
 
     return {
       success: true,
@@ -1094,13 +1131,16 @@ export const appointmentRoutes = new Elysia()
     }
   })
 
-  // 10. Salon Payout Ledger (for Salon Owner)
-  .get('/api/v1/salons/:slug/payouts', async ({ params, query, set }) => {
-    const salon = await repository.getSalonBySlug(params.slug);
-    if (!salon) {
-      set.status = 404;
-      return { success: false, error: 'Salon not found' };
-    }
+  // 10. Salon Payout Ledger (for Salon Owner / Branch Manager / Super Admin)
+  .get('/api/v1/salons/:slug/payouts', async ({ params, query, headers, cookie, set }) => {
+    const auth = await authorizeSalonPolicyRoute(
+      params.slug,
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>,
+      set
+    );
+    if (!auth.ok) return auth.body;
+    const { salon } = auth;
 
     const status = query.status as PayoutStatus | undefined;
     const records = await repository.getPayoutRecords({

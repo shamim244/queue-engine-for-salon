@@ -24,6 +24,7 @@ describe('Group A RBAC & Multi-Tenant Hardening (Salons, Loyalty, Queue Quick-Ad
   let salonAStylistId = '';
   let salonAServiceId = '';
   let salonBId = '';
+  let salonBStylistId = '';
   let salonBServiceId = '';
   let salonBLeaveId = '';
   let orgAId = '';
@@ -68,6 +69,7 @@ describe('Group A RBAC & Multi-Tenant Hardening (Salons, Loyalty, Queue Quick-Ad
       services: [{ name: 'Salon B Cut', basePrice: 300, estimatedDurationMinutes: 30 }],
     });
     salonBId = salonB.id;
+    salonBStylistId = salonB.stylists[0].id;
     salonBServiceId = salonB.services[0].id;
 
     const leaveB = await repository.createStaffLeave({
@@ -534,6 +536,97 @@ describe('Group A RBAC & Multi-Tenant Hardening (Salons, Loyalty, Queue Quick-Ad
           )
         ).status
       ).toBe(200);
+    });
+
+    it('blocks cross-salon stylist IDOR in staff-leaves, handle-absence (stylistId & targetStylistId), stranded-tickets, and stylistRepo', async () => {
+      const today = new Date().toISOString().slice(0, 10);
+
+      for (const actorHeaders of [ownerAHeaders, staffAHeaders]) {
+        // Cross-salon stylistId on POST /:id/staff-leaves -> 404
+        const crossLeaveCreate = await app.handle(
+          new Request(`http://localhost/api/salons/${salonAId}/staff-leaves`, {
+            method: 'POST',
+            headers: { ...actorHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              stylistId: salonBStylistId,
+              leaveDate: today,
+              status: 'APPROVED',
+            }),
+          })
+        );
+        expect(crossLeaveCreate.status).toBe(404);
+
+        // Cross-salon stylistId on POST /:id/staff-leaves/handle-absence -> 404
+        const crossAbsenceSource = await app.handle(
+          new Request(`http://localhost/api/salons/${salonAId}/staff-leaves/handle-absence`, {
+            method: 'POST',
+            headers: { ...actorHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              stylistId: salonBStylistId,
+              action: 'UNIVERSAL_FAST_LINE',
+            }),
+          })
+        );
+        expect(crossAbsenceSource.status).toBe(404);
+
+        // Cross-salon targetStylistId on POST /:id/staff-leaves/handle-absence -> 404
+        const crossAbsenceTarget = await app.handle(
+          new Request(`http://localhost/api/salons/${salonAId}/staff-leaves/handle-absence`, {
+            method: 'POST',
+            headers: { ...actorHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              stylistId: salonAStylistId,
+              action: 'REASSIGN_STYLIST',
+              targetStylistId: salonBStylistId,
+            }),
+          })
+        );
+        expect(crossAbsenceTarget.status).toBe(404);
+
+        // Cross-salon stylistId on GET /:id/stylists/:stylistId/stranded-tickets -> 404
+        const crossStranded = await app.handle(
+          new Request(
+            `http://localhost/api/salons/${salonAId}/stylists/${salonBStylistId}/stranded-tickets`,
+            { headers: actorHeaders }
+          )
+        );
+        expect(crossStranded.status).toBe(404);
+      }
+
+      // Direct repository boundary enforcement (defense in depth)
+      await expect(
+        repository.createStaffLeave({
+          salonId: salonAId,
+          stylistId: salonBStylistId,
+          leaveDate: today,
+          status: 'APPROVED',
+        })
+      ).rejects.toThrow();
+
+      await expect(
+        repository.handleStaffAbsenceRecovery({
+          salonId: salonAId,
+          stylistId: salonBStylistId,
+          action: 'UNIVERSAL_FAST_LINE',
+        })
+      ).rejects.toThrow();
+
+      await expect(
+        repository.handleStaffAbsenceRecovery({
+          salonId: salonAId,
+          stylistId: salonAStylistId,
+          action: 'REASSIGN_STYLIST',
+          targetStylistId: salonBStylistId,
+        })
+      ).rejects.toThrow();
+
+      const { stylistRepo } = await import('../src/db/repositories/stylist.repo');
+      expect(await stylistRepo.updateStylistPreference(salonBStylistId, { isActive: false }, salonAId)).toBe(false);
+
+      // Verify Salon B's stylist remains active and untouched
+      const salonB = await repository.getSalonById(salonBId, { skipCache: true });
+      const salonBStylist = salonB?.stylists.find((s) => s.id === salonBStylistId);
+      expect(salonBStylist?.isActive).toBe(true);
     });
 
     it('keeps public storefront and onboarding salon endpoints accessible', async () => {

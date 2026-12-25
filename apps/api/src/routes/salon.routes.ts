@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia';
 import { repository } from '../db/repository';
+import { stylistRepo } from '../db/repositories/stylist.repo';
 import { uniquenessService } from '../security/uniqueness.service';
 import { queueEngine } from '../engine/queue-engine';
 import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
@@ -590,6 +591,14 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         targetStylistId?: string;
         reason?: string;
       };
+      if (!(await stylistRepo.verifyStylistInSalon(auth.salon.id, b.stylistId))) {
+        set.status = 404;
+        return { success: false, message: 'Stylist not found in this salon' };
+      }
+      if (b.targetStylistId && !(await stylistRepo.verifyStylistInSalon(auth.salon.id, b.targetStylistId))) {
+        set.status = 404;
+        return { success: false, message: 'Target stylist not found in this salon' };
+      }
       const result = await repository.handleStaffAbsenceRecovery({
         salonId: auth.salon.id,
         stylistId: b.stylistId,
@@ -649,6 +658,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         status?: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
         appliedBy?: string;
       };
+      if (!(await stylistRepo.verifyStylistInSalon(auth.salon.id, b.stylistId))) {
+        set.status = 404;
+        return { success: false, message: 'Stylist not found in this salon' };
+      }
       const leave = await repository.createStaffLeave({
         salonId: auth.salon.id,
         stylistId: b.stylistId,
@@ -728,6 +741,11 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
       SALON_OPERATIONAL_ROLES
     );
     if (!auth.ok) return auth.body;
+
+    if (!(await stylistRepo.verifyStylistInSalon(auth.salon.id, params.stylistId))) {
+      set.status = 404;
+      return { success: false, message: 'Stylist not found in this salon' };
+    }
 
     const tickets = await repository.getStylistStrandedTickets(auth.salon.id, params.stylistId);
     return {

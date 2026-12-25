@@ -661,9 +661,11 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       expect(payout.status).toBe('SETTLED');
       expect(payout.periodStart).toBe(targetDate);
 
-      // Verify REST API endpoint returns this payout record
+      // Verify REST API endpoint returns this payout record for authorized salon owner
       const getRes = await app.handle(
-        new Request(`http://localhost/api/v1/salons/${salonSlug}/payouts`)
+        new Request(`http://localhost/api/v1/salons/${salonSlug}/payouts`, {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        })
       );
       expect(getRes.status).toBe(200);
       const getData = await getRes.json();
@@ -980,9 +982,11 @@ describe('Hybrid Appointment Booking, Dynamic Buffer Interleaving & Escrow Payou
       const initData = await initRes.json();
       expect(initData.success).toBe(true);
 
-      // Query customer appointments
+      // Query customer appointments with authorized session
       const queryRes = await app.handle(
-        new Request(`http://localhost/api/v1/customer/appointments?phone=${custPhone}`)
+        new Request(`http://localhost/api/v1/customer/appointments?phone=${custPhone}`, {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        })
       );
       expect(queryRes.status).toBe(200);
       const queryData = await queryRes.json();

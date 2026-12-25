@@ -41,27 +41,54 @@ export const stylistRepo = {
     return stylist;
   },
 
-  async updateStylistPreference(
-    stylistId: string,
-    updates: { customAvgDurationMinutes?: number; isActive?: boolean }
-  ): Promise<boolean> {
+  async verifyStylistInSalon(salonId: string, stylistId: string): Promise<boolean> {
+    if (!salonId || !stylistId) return false;
     if (isMySqlConnected) {
       const db = getDb();
+      const [rows]: any = await db.query(
+        'SELECT id FROM stylists WHERE id = ? AND salon_id = ? LIMIT 1',
+        [stylistId, salonId]
+      );
+      return Array.isArray(rows) && rows.length > 0;
+    }
+
+    const memStylist = memoryStore.stylists.get(stylistId);
+    if (memStylist) {
+      return memStylist.salonId === salonId;
+    }
+    const memSalon = memoryStore.salons.get(salonId);
+    return Boolean(memSalon?.stylists?.some((s) => s.id === stylistId));
+  },
+
+  async updateStylistPreference(
+    stylistId: string,
+    updates: { customAvgDurationMinutes?: number; isActive?: boolean },
+    salonId?: string
+  ): Promise<boolean> {
+    if (salonId && !(await this.verifyStylistInSalon(salonId, stylistId))) {
+      return false;
+    }
+
+    if (isMySqlConnected) {
+      const db = getDb();
+      const whereClause = salonId ? 'WHERE id = ? AND salon_id = ?' : 'WHERE id = ?';
+      const sqlParams = [
+        updates.customAvgDurationMinutes !== undefined ? updates.customAvgDurationMinutes : null,
+        updates.isActive !== undefined ? updates.isActive : null,
+        stylistId,
+        ...(salonId ? [salonId] : []),
+      ];
       await db.query(
         `UPDATE stylists 
          SET custom_avg_duration_minutes = COALESCE(?, custom_avg_duration_minutes),
              is_active = COALESCE(?, is_active)
-         WHERE id = ?`,
-        [
-          updates.customAvgDurationMinutes !== undefined ? updates.customAvgDurationMinutes : null,
-          updates.isActive !== undefined ? updates.isActive : null,
-          stylistId,
-        ]
+         ${whereClause}`,
+        sqlParams
       );
     }
 
     const stylist = memoryStore.stylists.get(stylistId);
-    if (stylist) {
+    if (stylist && (!salonId || stylist.salonId === salonId)) {
       if (updates.customAvgDurationMinutes !== undefined) {
         stylist.customAvgDurationMinutes = updates.customAvgDurationMinutes;
       }
@@ -71,8 +98,10 @@ export const stylistRepo = {
       if (stylist.salonId) {
         await invalidateSalonCache(stylist.salonId);
       }
-    } else {
+    } else if (!salonId) {
       await invalidateSalonCache();
+    } else {
+      return false;
     }
     return true;
   },
@@ -207,6 +236,10 @@ export const stylistRepo = {
     status?: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
     appliedBy?: string;
   }): Promise<StaffLeave> {
+    if (!(await this.verifyStylistInSalon(params.salonId, params.stylistId))) {
+      throw new Error('Stylist does not belong to this salon');
+    }
+
     const id = 'leave-' + Math.random().toString(36).substring(2, 11);
     const leaveDate = params.leaveDate.slice(0, 10);
     const endDate = params.endDate ? params.endDate.slice(0, 10) : null;
@@ -242,7 +275,7 @@ export const stylistRepo = {
       const today = new Date().toISOString().slice(0, 10);
       const end = leave.endDate || leave.leaveDate;
       if (today >= leave.leaveDate && today <= end) {
-        await this.updateStylistPreference(params.stylistId, { isActive: false });
+        await this.updateStylistPreference(params.stylistId, { isActive: false }, params.salonId);
       }
     }
 
@@ -291,11 +324,11 @@ export const stylistRepo = {
       const today = new Date().toISOString().slice(0, 10);
       const end = leave.endDate || leave.leaveDate;
       if (status === 'APPROVED' && today >= leave.leaveDate && today <= end) {
-        await this.updateStylistPreference(leave.stylistId, { isActive: false });
+        await this.updateStylistPreference(leave.stylistId, { isActive: false }, leave.salonId);
       } else if (status === 'CANCELLED' || status === 'REJECTED') {
         const stillOnLeave = await this.isStylistOnLeave(leave.stylistId, today);
         if (!stillOnLeave) {
-          await this.updateStylistPreference(leave.stylistId, { isActive: true });
+          await this.updateStylistPreference(leave.stylistId, { isActive: true }, leave.salonId);
         }
       }
       await invalidateSalonCache(leave.salonId);
@@ -379,11 +412,19 @@ export const stylistRepo = {
     targetStylistId?: string;
     reason?: string;
   }): Promise<{ success: boolean; affectedCount: number; message: string; tickets: QueueTicket[] }> {
-    const strandedTickets = await this.getStylistStrandedTickets(params.salonId, params.stylistId);
+    if (!(await this.verifyStylistInSalon(params.salonId, params.stylistId))) {
+      throw new Error('Stylist does not belong to this salon');
+    }
 
     if (params.action === 'REASSIGN_STYLIST' && !params.targetStylistId) {
       throw new Error('targetStylistId is required for REASSIGN_STYLIST action');
     }
+
+    if (params.targetStylistId && !(await this.verifyStylistInSalon(params.salonId, params.targetStylistId))) {
+      throw new Error('Target stylist does not belong to this salon');
+    }
+
+    const strandedTickets = await this.getStylistStrandedTickets(params.salonId, params.stylistId);
 
     for (const ticket of strandedTickets) {
       const isUniversal = params.action === 'UNIVERSAL_FAST_LINE';
@@ -409,7 +450,7 @@ export const stylistRepo = {
     }
 
     // Mark the absent stylist as inactive
-    await this.updateStylistPreference(params.stylistId, { isActive: false });
+    await this.updateStylistPreference(params.stylistId, { isActive: false }, params.salonId);
 
     // Ensure approved leave record exists for today
     const today = new Date().toISOString().slice(0, 10);

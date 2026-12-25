@@ -419,4 +419,90 @@ describe('Appointments RBAC, Tenant Isolation & PII Hardening', () => {
       expect((await cancelRes.json()).appointment.status).toBe('CANCELLED');
     });
   });
+
+  describe('5. Payout Ledger & Customer Appointment Lookup RBAC', () => {
+    it('gates GET /api/v1/salons/:slug/payouts strictly to SALON_OWNER, BRANCH_MANAGER, and SUPER_ADMIN of that salon', async () => {
+      // Unauthenticated -> 401
+      const unauthRes = await app.handle(
+        new Request(`http://localhost/api/v1/salons/${salonSlug}/payouts`)
+      );
+      expect(unauthRes.status).toBe(401);
+
+      // CUSTOMER, same-salon STAFF, and cross-tenant SALON_OWNER -> 403
+      for (const token of [customerToken, staffToken, foreignOwnerToken, foreignStaffToken]) {
+        const res = await app.handle(
+          new Request(`http://localhost/api/v1/salons/${salonSlug}/payouts`, {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        );
+        expect(res.status).toBe(403);
+      }
+
+      // Authorized SALON_OWNER, BRANCH_MANAGER, SUPER_ADMIN -> 200
+      for (const token of [ownerToken, managerToken, adminToken]) {
+        const res = await app.handle(
+          new Request(`http://localhost/api/v1/salons/${salonSlug}/payouts`, {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        );
+        expect(res.status).toBe(200);
+        const data = await res.json();
+        expect(data.success).toBe(true);
+        expect(data.salonId).toBe(targetSalonId);
+      }
+    });
+
+    it('gates GET /api/v1/customer/appointments to authenticated self-customer, authorized salon staff/owner, or SUPER_ADMIN', async () => {
+      const myAppt = await seedAppointment({ customerPhone: '9811122233' });
+      const otherAppt = await seedAppointment({ customerPhone: '9876543210' });
+
+      // Unauthenticated -> 401
+      const unauthRes = await app.handle(
+        new Request('http://localhost/api/v1/customer/appointments?phone=9811122233')
+      );
+      expect(unauthRes.status).toBe(401);
+
+      // CUSTOMER querying another customer's phone -> 403
+      const crossCustomerRes = await app.handle(
+        new Request('http://localhost/api/v1/customer/appointments?phone=9876543210', {
+          headers: { Authorization: `Bearer ${customerToken}` },
+        })
+      );
+      expect(crossCustomerRes.status).toBe(403);
+
+      // CUSTOMER querying own phone (including +91 formatting) -> 200 with only own appointments
+      const selfCustomerRes = await app.handle(
+        new Request('http://localhost/api/v1/customer/appointments?phone=%2B91%209811122233', {
+          headers: { Authorization: `Bearer ${customerToken}` },
+        })
+      );
+      expect(selfCustomerRes.status).toBe(200);
+      const selfData = await selfCustomerRes.json();
+      expect(selfData.success).toBe(true);
+      expect(selfData.appointments.some((a: any) => a.id === myAppt.id)).toBe(true);
+      expect(selfData.appointments.some((a: any) => a.id === otherAppt.id)).toBe(false);
+
+      // Cross-tenant owner cannot read targetSalon's customer appointments -> 200 with 0 targetSalon rows
+      const foreignOwnerRes = await app.handle(
+        new Request('http://localhost/api/v1/customer/appointments?phone=9876543210', {
+          headers: { Authorization: `Bearer ${foreignOwnerToken}` },
+        })
+      );
+      expect(foreignOwnerRes.status).toBe(200);
+      const foreignData = await foreignOwnerRes.json();
+      expect(foreignData.appointments.some((a: any) => a.id === otherAppt.id)).toBe(false);
+
+      // Authorized salon staff/owner and SUPER_ADMIN -> 200 with targetSalon appointments
+      for (const token of [staffToken, ownerToken, adminToken]) {
+        const res = await app.handle(
+          new Request('http://localhost/api/v1/customer/appointments?phone=9876543210', {
+            headers: { Authorization: `Bearer ${token}` },
+          })
+        );
+        expect(res.status).toBe(200);
+        const data = await res.json();
+        expect(data.appointments.some((a: any) => a.id === otherAppt.id)).toBe(true);
+      }
+    });
+  });
 });
