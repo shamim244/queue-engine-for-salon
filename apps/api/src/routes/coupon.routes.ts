@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia';
 import { couponService } from '../coupon/coupon.service';
 import { authService } from '../auth/auth-service';
+import { requireAuthRole } from '../security/route-auth';
 
 export const couponRoutes = new Elysia({ prefix: '/api/coupons' })
   // 1. Validate & Apply Coupon Code
@@ -178,11 +179,115 @@ export const couponRoutes = new Elysia({ prefix: '/api/coupons' })
   // 2. List All Coupons
   .get(
     '/',
-    async ({ query }) => {
-      const coupons = await couponService.getAllCoupons(query as any);
+    async ({ headers, cookie, query, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'SUPER_ADMIN',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+      ]);
+      if (!guard.ok) return guard.body;
+
+      if (guard.user.role === 'SUPER_ADMIN') {
+        const coupons = await couponService.getAllCoupons(query as any);
+        return {
+          success: true,
+          coupons,
+        };
+      }
+
+      const userSalonId = guard.user.salonId || guard.user.salon?.id || null;
+      const userOrgId = guard.user.organizationId || guard.user.organization?.id || null;
+      const authorizedSalonIds = new Set<string>(
+        [
+          userSalonId,
+          ...(Array.isArray(guard.user.branches) ? guard.user.branches.map((b) => b.id) : []),
+        ].filter(Boolean) as string[]
+      );
+      const authorizedSalonSlugs = new Set<string>(
+        [
+          guard.user.salon?.slug,
+          ...(Array.isArray(guard.user.branches) ? guard.user.branches.map((b) => b.slug) : []),
+        ].filter(Boolean) as string[]
+      );
+
+      if (!userOrgId && authorizedSalonIds.size === 0) {
+        set.status = 403;
+        return {
+          success: false,
+          message: 'Forbidden: User is not associated with any salon',
+        };
+      }
+
+      if (query.salonId) {
+        const reqSalon = query.salonId.trim();
+        if (!authorizedSalonIds.has(reqSalon) && !authorizedSalonSlugs.has(reqSalon)) {
+          set.status = 403;
+          return {
+            success: false,
+            message: 'Forbidden: Cannot view coupons for other salons',
+          };
+        }
+      }
+
+      if (query.organizationId) {
+        const reqOrg = query.organizationId.trim();
+        if (!userOrgId || reqOrg !== userOrgId) {
+          set.status = 403;
+          return {
+            success: false,
+            message: 'Forbidden: Cannot view coupons for other organizations',
+          };
+        }
+      }
+
+      if (query.targetType === 'SUBSCRIPTION') {
+        set.status = 403;
+        return {
+          success: false,
+          message: 'Forbidden: Salon accounts cannot view subscription coupons',
+        };
+      }
+
+      const authorizedSalons = [
+        ...(guard.user.salon ? [guard.user.salon] : []),
+        ...(Array.isArray(guard.user.branches) ? guard.user.branches : []),
+      ];
+      const requestedSalonKeys = new Set<string>();
+      if (query.salonId) {
+        const reqSalon = query.salonId.trim();
+        requestedSalonKeys.add(reqSalon);
+        for (const s of authorizedSalons) {
+          if (s.id === reqSalon || s.slug === reqSalon) {
+            requestedSalonKeys.add(s.id);
+            requestedSalonKeys.add(s.slug);
+          }
+        }
+      }
+
+      const allCoupons = await couponService.getAllCoupons({
+        targetType: query.targetType,
+        status: query.status,
+      });
+      const scopedCoupons = allCoupons.filter((c) => {
+        if (c.targetType === 'SUBSCRIPTION') return false;
+        if (query.salonId && (!c.salonId || !requestedSalonKeys.has(c.salonId))) {
+          return false;
+        }
+        if (query.organizationId && c.organizationId !== query.organizationId.trim()) {
+          return false;
+        }
+        if (c.salonId && (authorizedSalonIds.has(c.salonId) || authorizedSalonSlugs.has(c.salonId))) {
+          return true;
+        }
+        if (!c.salonId && c.organizationId && userOrgId && c.organizationId === userOrgId) {
+          return true;
+        }
+        return false;
+      });
+
       return {
         success: true,
-        coupons,
+        coupons: scopedCoupons,
       };
     },
     {

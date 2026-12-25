@@ -3,13 +3,24 @@ import { Elysia } from 'elysia';
 import { salonRoutes } from '../src/routes/salon.routes';
 import { loyaltyRoutes } from '../src/routes/loyalty.routes';
 import { queueRoutes } from '../src/routes/queue.routes';
+import { couponRoutes } from '../src/routes/coupon.routes';
+import { walletRoutes } from '../src/routes/wallet.routes';
+import { referralRoutes } from '../src/routes/referral.routes';
 import { repository, seedDemoData } from '../src/db/repository';
 import { authService } from '../src/auth/auth-service';
 import { loyaltyRepo } from '../src/db/repositories/loyalty.repo';
 import { planRepo } from '../src/db/repositories/plan.repo';
+import { couponRepo } from '../src/db/repositories/coupon.repo';
+import { walletService } from '../src/wallet/wallet.service';
 
 describe('Group A RBAC & Multi-Tenant Hardening (Salons, Loyalty, Queue Quick-Add)', () => {
-  const app = new Elysia().use(salonRoutes).use(loyaltyRoutes).use(queueRoutes);
+  const app = new Elysia()
+    .use(salonRoutes)
+    .use(loyaltyRoutes)
+    .use(queueRoutes)
+    .use(couponRoutes)
+    .use(walletRoutes)
+    .use(referralRoutes);
 
   let superAdminHeaders: Record<string, string> = {};
   let ownerAHeaders: Record<string, string> = {};
@@ -846,6 +857,532 @@ describe('Group A RBAC & Multi-Tenant Hardening (Salons, Loyalty, Queue Quick-Ad
         expect(data.success).toBe(true);
         expect(data.ticket.salonId).toBe(salonAId);
       }
+    });
+  });
+
+  describe('4. Multi-Tenant READ/LIST Isolation (Salons, Orgs, Coupons, Wallets, Referrals)', () => {
+    it('sanitizes private fields on GET /api/salons and GET /api/salons/:id and scopes owner list', async () => {
+      await repository.updateSalon(salonBId, {
+        wifiSsid: 'SalonB-Guest',
+        wifiPassword: 'secret-wifi-password-b',
+        enableLoungeWifi: false,
+        email: 'private-b@salon.test',
+      });
+
+      // Unauthenticated public directory list: sanitized, zero private fields
+      const pubListRes = await app.handle(new Request('http://localhost/api/salons'));
+      expect(pubListRes.status).toBe(200);
+      const pubList = await pubListRes.json();
+      expect(Array.isArray(pubList)).toBe(true);
+      const pubB = pubList.find((s: any) => s.id === salonBId);
+      expect(pubB).toBeDefined();
+      expect(pubB.name).toBeDefined();
+      expect(pubB.upiPaymentId).toBeUndefined();
+      expect(pubB.wifiPassword).toBeUndefined();
+      expect(pubB.email).toBeUndefined();
+      expect(pubB.ownerId).toBeUndefined();
+
+      // Authenticated Salon A owner: sees ONLY Salon A (never Salon B)
+      const ownerListRes = await app.handle(
+        new Request('http://localhost/api/salons', { headers: ownerAHeaders })
+      );
+      expect(ownerListRes.status).toBe(200);
+      const ownerList = await ownerListRes.json();
+      expect(ownerList.some((s: any) => s.id === salonAId)).toBe(true);
+      expect(ownerList.some((s: any) => s.id === salonBId)).toBe(false);
+
+      // Authenticated Salon A owner with ?directory=true: sanitized, no Salon B secrets
+      const dirRes = await app.handle(
+        new Request('http://localhost/api/salons?directory=true', { headers: ownerAHeaders })
+      );
+      expect(dirRes.status).toBe(200);
+      const dirList = await dirRes.json();
+      const dirB = dirList.find((s: any) => s.id === salonBId);
+      expect(dirB).toBeDefined();
+      expect(dirB.upiPaymentId).toBeUndefined();
+      expect(dirB.wifiPassword).toBeUndefined();
+      expect(dirB.email).toBeUndefined();
+
+      // SUPER_ADMIN sees ALL salons with full operational fields
+      const adminListRes = await app.handle(
+        new Request('http://localhost/api/salons', { headers: superAdminHeaders })
+      );
+      expect(adminListRes.status).toBe(200);
+      const adminList = await adminListRes.json();
+      const adminB = adminList.find((s: any) => s.id === salonBId);
+      expect(adminB).toBeDefined();
+      expect(adminB.upiPaymentId).toBe('salonb@upi');
+      expect(adminB.wifiPassword).toBe('secret-wifi-password-b');
+
+      // GET /api/salons/:id blocks private fields for unauthorized caller, strips wifiPassword when disabled
+      const unauthDetailRes = await app.handle(new Request(`http://localhost/api/salons/${salonBId}`));
+      expect(unauthDetailRes.status).toBe(200);
+      const unauthDetail = await unauthDetailRes.json();
+      expect(unauthDetail.salon.upiPaymentId).toBeUndefined();
+      expect(unauthDetail.salon.wifiPassword).toBeUndefined();
+      expect(unauthDetail.salon.email).toBeUndefined();
+      expect(unauthDetail.salon.ownerId).toBeUndefined();
+
+      // When enableLoungeWifi is true, public TV/queue detail includes wifiPassword (but still not upiPaymentId/email)
+      await repository.updateSalon(salonBId, { enableLoungeWifi: true });
+      const loungeDetailRes = await app.handle(new Request(`http://localhost/api/salons/${salonBId}`));
+      expect(loungeDetailRes.status).toBe(200);
+      const loungeDetail = await loungeDetailRes.json();
+      expect(loungeDetail.salon.wifiPassword).toBe('secret-wifi-password-b');
+      expect(loungeDetail.salon.upiPaymentId).toBeUndefined();
+      expect(loungeDetail.salon.email).toBeUndefined();
+
+      // Authorized owner of Salon B receives full own salon details
+      const ownerBDetailRes = await app.handle(
+        new Request(`http://localhost/api/salons/${salonBId}`, { headers: ownerBHeaders })
+      );
+      expect(ownerBDetailRes.status).toBe(200);
+      const ownerBDetail = await ownerBDetailRes.json();
+      expect(ownerBDetail.salon.upiPaymentId).toBe('salonb@upi');
+      expect(ownerBDetail.salon.wifiPassword).toBe('secret-wifi-password-b');
+    });
+
+    it('gates GET /api/salons/organizations to SUPER_ADMIN and /organizations/:id to own org or SUPER_ADMIN', async () => {
+      const orgB = await repository.createOrganization({
+        name: `RBAC Org B ${Math.random().toString(36).slice(2, 6)}`,
+        tier: 'PRO',
+      });
+
+      expect(
+        (await app.handle(new Request('http://localhost/api/salons/organizations'))).status
+      ).toBe(401);
+      for (const badHeaders of [customerHeaders, staffAHeaders, ownerAHeaders, managerAHeaders]) {
+        expect(
+          (
+            await app.handle(
+              new Request('http://localhost/api/salons/organizations', { headers: badHeaders })
+            )
+          ).status
+        ).toBe(403);
+      }
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/salons/organizations', { headers: superAdminHeaders })
+          )
+        ).status
+      ).toBe(200);
+
+      // GET /organizations/:id
+      expect(
+        (await app.handle(new Request(`http://localhost/api/salons/organizations/${orgAId}`))).status
+      ).toBe(401);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/organizations/${orgAId}`, {
+              headers: customerHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/organizations/${orgAId}`, {
+              headers: staffAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/organizations/${orgB.id}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/organizations/${orgAId}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/organizations/${orgAId}`, {
+              headers: managerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/organizations/${orgB.id}`, {
+              headers: superAdminHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
+    });
+
+    it('strictly scopes GET /api/coupons to authenticated role and own salon/org', async () => {
+      const suf = Math.random().toString(36).slice(2, 7).toUpperCase();
+      await couponRepo.createCoupon({
+        code: `AONLY_${suf}`,
+        targetType: 'SALON_SERVICE',
+        salonId: salonAId,
+        organizationId: orgAId,
+        discountType: 'FLAT',
+        discountValue: 50,
+      });
+      await couponRepo.createCoupon({
+        code: `BONLY_${suf}`,
+        targetType: 'SALON_SERVICE',
+        salonId: salonBId,
+        discountType: 'FLAT',
+        discountValue: 75,
+      });
+      await couponRepo.createCoupon({
+        code: `SUBONLY_${suf}`,
+        targetType: 'SUBSCRIPTION',
+        discountType: 'PERCENT',
+        discountValue: 10,
+      });
+
+      // Unauth -> 401, customer/staff -> 403
+      expect((await app.handle(new Request('http://localhost/api/coupons'))).status).toBe(401);
+      for (const badHeaders of [customerHeaders, staffAHeaders]) {
+        expect(
+          (await app.handle(new Request('http://localhost/api/coupons', { headers: badHeaders })))
+            .status
+        ).toBe(403);
+      }
+
+      // Owner A querying Salon B -> 403
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/coupons?salonId=${salonBId}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      // Owner A querying another org -> 403
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/coupons?organizationId=org_foreign_999', {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      // Owner A querying SUBSCRIPTION -> 403
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/coupons?targetType=SUBSCRIPTION', {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+
+      // Owner A unfiltered -> sees ONLY own salon coupon, zero foreign/subscription coupons
+      const ownerARes = await app.handle(
+        new Request('http://localhost/api/coupons', { headers: ownerAHeaders })
+      );
+      expect(ownerARes.status).toBe(200);
+      const ownerACodes = (await ownerARes.json()).coupons.map((c: any) => c.code);
+      expect(ownerACodes).toContain(`AONLY_${suf}`);
+      expect(ownerACodes).not.toContain(`BONLY_${suf}`);
+      expect(ownerACodes).not.toContain(`SUBONLY_${suf}`);
+
+      // SUPER_ADMIN sees all
+      const adminRes = await app.handle(
+        new Request('http://localhost/api/coupons', { headers: superAdminHeaders })
+      );
+      expect(adminRes.status).toBe(200);
+      const adminCodes = (await adminRes.json()).coupons.map((c: any) => c.code);
+      expect(adminCodes).toContain(`AONLY_${suf}`);
+      expect(adminCodes).toContain(`BONLY_${suf}`);
+      expect(adminCodes).toContain(`SUBONLY_${suf}`);
+    });
+
+    it('strictly isolates GET /api/wallets/balance and /passbook across tenants and customers', async () => {
+      await walletService.creditBonus({
+        walletType: 'OWNER',
+        identifier: orgAId,
+        amount: 500,
+        reason: 'Org A seed',
+      });
+      await walletService.creditBonus({
+        walletType: 'OWNER',
+        identifier: salonBId,
+        amount: 900,
+        reason: 'Salon B seed',
+      });
+      await walletService.creditBonus({
+        walletType: 'CONSUMER',
+        identifier: '9833300001',
+        amount: 120,
+        reason: 'Customer seed',
+      });
+
+      // Unauth -> 401
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/wallets/balance?walletType=OWNER&identifier=${orgAId}`)
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/wallets/passbook?walletType=OWNER&identifier=${orgAId}`)
+          )
+        ).status
+      ).toBe(401);
+
+      // Staff -> 403
+      expect(
+        (
+          await app.handle(
+            new Request(
+              `http://localhost/api/wallets/balance?walletType=OWNER&identifier=${orgAId}`,
+              { headers: staffAHeaders }
+            )
+          )
+        ).status
+      ).toBe(403);
+
+      // Owner A cannot read Salon B wallet or unscoped consumer wallet
+      expect(
+        (
+          await app.handle(
+            new Request(
+              `http://localhost/api/wallets/balance?walletType=OWNER&identifier=${salonBId}`,
+              { headers: ownerAHeaders }
+            )
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(
+              `http://localhost/api/wallets/passbook?walletType=OWNER&identifier=${salonBId}`,
+              { headers: ownerAHeaders }
+            )
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(
+              'http://localhost/api/wallets/balance?walletType=CONSUMER&identifier=9833300001',
+              { headers: ownerAHeaders }
+            )
+          )
+        ).status
+      ).toBe(403);
+
+      // Owner A can read own org wallet
+      const ownBalRes = await app.handle(
+        new Request(`http://localhost/api/wallets/balance?walletType=OWNER&identifier=${orgAId}`, {
+          headers: ownerAHeaders,
+        })
+      );
+      expect(ownBalRes.status).toBe(200);
+      expect((await ownBalRes.json()).balance).toBe(500);
+
+      // Customer can read own CONSUMER wallet (matching phone and normalized +91 variant), NOT another phone or OWNER wallet
+      const custOwnRes = await app.handle(
+        new Request(
+          'http://localhost/api/wallets/balance?walletType=CONSUMER&identifier=9833300001',
+          { headers: customerHeaders }
+        )
+      );
+      expect(custOwnRes.status).toBe(200);
+      expect((await custOwnRes.json()).balance).toBe(120);
+
+      const custPrefixedRes = await app.handle(
+        new Request(
+          'http://localhost/api/wallets/balance?walletType=CONSUMER&identifier=+919833300001',
+          { headers: customerHeaders }
+        )
+      );
+      expect(custPrefixedRes.status).toBe(200);
+
+      expect(
+        (
+          await app.handle(
+            new Request(
+              'http://localhost/api/wallets/balance?walletType=CONSUMER&identifier=9999999999',
+              { headers: customerHeaders }
+            )
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(
+              `http://localhost/api/wallets/balance?walletType=OWNER&identifier=${orgAId}`,
+              { headers: customerHeaders }
+            )
+          )
+        ).status
+      ).toBe(403);
+
+      // SUPER_ADMIN can read any wallet
+      const adminBalRes = await app.handle(
+        new Request(`http://localhost/api/wallets/balance?walletType=OWNER&identifier=${salonBId}`, {
+          headers: superAdminHeaders,
+        })
+      );
+      expect(adminBalRes.status).toBe(200);
+      expect((await adminBalRes.json()).balance).toBe(900);
+    });
+
+    it('strictly isolates GET /api/referrals/stats and /client-loyalty while keeping /check-code public', async () => {
+      // /check-code remains public
+      expect(
+        (await app.handle(new Request('http://localhost/api/referrals/check-code?code=REF_NEW123')))
+          .status
+      ).toBe(200);
+
+      // Unauth -> 401
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/stats?referrerOrgId=${orgAId}`)
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/client-loyalty?salonId=${salonAId}`)
+          )
+        ).status
+      ).toBe(401);
+
+      // Cross-tenant owner & customer blocks on /stats
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/stats?salonId=${salonBId}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/referrals/stats?referrerOrgId=org_foreign_999', {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/referrals/stats', { headers: ownerAHeaders })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/referrals/stats?referrerPhone=9999999999', {
+              headers: customerHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/stats?referrerOrgId=${orgAId}`, {
+              headers: customerHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+
+      // Authorized owner A & customer own-phone & SUPER_ADMIN -> 200
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/stats?referrerOrgId=${orgAId}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/referrals/stats?referrerPhone=9833300001', {
+              headers: customerHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await app.handle(
+            new Request('http://localhost/api/referrals/stats', { headers: superAdminHeaders })
+          )
+        ).status
+      ).toBe(200);
+
+      // /client-loyalty cross-tenant & role blocks
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/client-loyalty?salonId=${salonBId}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/client-loyalty?salonId=${salonAId}`, {
+              headers: customerHeaders,
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/client-loyalty?salonId=${salonAId}`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/referrals/client-loyalty?salonId=${salonBId}`, {
+              headers: superAdminHeaders,
+            })
+          )
+        ).status
+      ).toBe(200);
     });
   });
 });

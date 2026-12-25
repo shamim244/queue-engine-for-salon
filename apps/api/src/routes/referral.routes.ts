@@ -1,6 +1,11 @@
 import { Elysia, t } from 'elysia';
 import { referralService } from '../wallet/referral.service';
 import { uniquenessService } from '../security/uniqueness.service';
+import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+
+function normalizeLast10(raw?: string | null): string {
+  return String(raw || '').replace(/\D/g, '').slice(-10);
+}
 
 export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
   // 0. Universal Referral Code Uniqueness & Collision Check
@@ -70,7 +75,56 @@ export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
   // 2. Get Referral Performance Stats
   .get(
     '/stats',
-    async ({ query, set }) => {
+    async ({ query, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'CUSTOMER',
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
+      if (guard.user.role === 'CUSTOMER') {
+        const userPhone = normalizeLast10(guard.user.phone);
+        const reqPhone = normalizeLast10(query.referrerPhone);
+        if (query.referrerOrgId || query.salonId || userPhone.length < 10 || userPhone !== reqPhone) {
+          set.status = 403;
+          return {
+            success: false,
+            message: 'Forbidden: Cross-account referral access denied',
+          };
+        }
+      } else if (guard.user.role !== 'SUPER_ADMIN') {
+        if (!query.referrerOrgId && !query.salonId) {
+          set.status = 403;
+          return {
+            success: false,
+            message: 'Forbidden: Organization or salon scope required',
+          };
+        }
+        if (query.referrerOrgId) {
+          const userOrgId = guard.user.organizationId || guard.user.organization?.id || null;
+          if (!userOrgId || query.referrerOrgId.trim() !== userOrgId) {
+            set.status = 403;
+            return {
+              success: false,
+              message: 'Forbidden: Cross-tenant referral access denied',
+            };
+          }
+        }
+        if (query.salonId) {
+          const { salonRepo } = await import('../db/repositories/salon.repo');
+          const salon = await salonRepo.getSalonById(query.salonId);
+          if (!salon || !isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
+            set.status = 403;
+            return {
+              success: false,
+              message: 'Forbidden: Cross-tenant referral access denied',
+            };
+          }
+        }
+      }
+
       try {
         const stats = await referralService.getStats({
           referrerOrgId: query.referrerOrgId,
@@ -155,7 +209,14 @@ export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
   // 4. Get Client Loyalty & Customer Advocates
   .get(
     '/client-loyalty',
-    async ({ query, set }) => {
+    async ({ query, headers, cookie, set }) => {
+      const guard = await requireAuthRole(headers as any, cookie as any, set, [
+        'SALON_OWNER',
+        'BRANCH_MANAGER',
+        'SUPER_ADMIN',
+      ]);
+      if (!guard.ok) return guard.body;
+
       try {
         const { salonRepo } = await import('../db/repositories/salon.repo');
         const { getDb, isMySqlConnected } = await import('../db/mysql');
@@ -165,6 +226,10 @@ export const referralRoutes = new Elysia({ prefix: '/api/referrals' })
         if (!salon) {
           set.status = 404;
           return { success: false, message: 'Salon not found.' };
+        }
+        if (!isAuthorizedSalonStaff(guard.user, salon.id, salon)) {
+          set.status = 403;
+          return { success: false, message: 'Forbidden: Cross-tenant access denied' };
         }
 
         const loyaltySettings = {

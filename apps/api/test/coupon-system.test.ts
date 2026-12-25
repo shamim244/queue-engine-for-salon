@@ -358,6 +358,7 @@ describe('Omni-Channel Coupon Code System - Unit & Integration Tests', () => {
       const res = await app.handle(
         new Request('http://localhost/api/coupons?targetType=SUBSCRIPTION', {
           method: 'GET',
+          headers: { Authorization: `Bearer ${adminToken}` },
         })
       );
 

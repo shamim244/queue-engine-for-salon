@@ -478,6 +478,8 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
 
   describe('Elysia REST Endpoints', () => {
     it('GET /api/wallets/balance should return wallet balance', async () => {
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
       await walletService.creditBonus({
         walletType: 'OWNER',
         identifier: testOrg1,
@@ -486,7 +488,9 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
       });
 
       const res = await app.handle(
-        new Request(`http://localhost/api/wallets/balance?walletType=OWNER&identifier=${testOrg1}`)
+        new Request(`http://localhost/api/wallets/balance?walletType=OWNER&identifier=${testOrg1}`, {
+          headers: { Authorization: `Bearer ${adminAuth?.session?.token || ''}` },
+        })
       );
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -496,6 +500,8 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
     });
 
     it('GET /api/wallets/passbook should return passbook transactions', async () => {
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
       await walletService.creditBonus({
         walletType: 'OWNER',
         identifier: testOrg1,
@@ -504,7 +510,9 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
       });
 
       const res = await app.handle(
-        new Request(`http://localhost/api/wallets/passbook?walletType=OWNER&identifier=${testOrg1}`)
+        new Request(`http://localhost/api/wallets/passbook?walletType=OWNER&identifier=${testOrg1}`, {
+          headers: { Authorization: `Bearer ${adminAuth?.session?.token || ''}` },
+        })
       );
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -538,8 +546,12 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
     });
 
     it('GET /api/referrals/stats should return referral stats and share code', async () => {
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
       const res = await app.handle(
-        new Request(`http://localhost/api/referrals/stats?referrerOrgId=${testOrg1}`)
+        new Request(`http://localhost/api/referrals/stats?referrerOrgId=${testOrg1}`, {
+          headers: { Authorization: `Bearer ${adminAuth?.session?.token || ''}` },
+        })
       );
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -550,13 +562,17 @@ describe('Dual-Wallet & Referral Commission Engine - Tests', () => {
     });
 
     it('GET /api/referrals/client-loyalty should return loyalty settings and advocates', async () => {
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
       const { salonRepo } = await import('../src/db/repositories/salon.repo');
       const allSalons = await salonRepo.getAllSalons();
       const targetSalon = allSalons.length > 0 ? allSalons[0] : null;
       if (!targetSalon) return;
 
       const res = await app.handle(
-        new Request(`http://localhost/api/referrals/client-loyalty?salonId=${targetSalon.id || targetSalon.slug}`)
+        new Request(`http://localhost/api/referrals/client-loyalty?salonId=${targetSalon.id || targetSalon.slug}`, {
+          headers: { Authorization: `Bearer ${adminAuth?.session?.token || ''}` },
+        })
       );
       expect(res.status).toBe(200);
       const data = await res.json();

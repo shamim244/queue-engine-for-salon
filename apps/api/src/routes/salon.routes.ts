@@ -3,8 +3,8 @@ import { repository } from '../db/repository';
 import { stylistRepo } from '../db/repositories/stylist.repo';
 import { uniquenessService } from '../security/uniqueness.service';
 import { queueEngine } from '../engine/queue-engine';
-import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
-import type { AuthenticatedUser } from '../auth/auth-service';
+import { requireAuthRole, isAuthorizedSalonStaff, extractSessionToken } from '../security/route-auth';
+import { authService, type AuthenticatedUser } from '../auth/auth-service';
 import {
   DEFAULT_CLOSING_TIME,
   DEFAULT_TIMEZONE,
@@ -21,6 +21,40 @@ const SALON_OPERATIONAL_ROLES: UserRole[] = [
   'BRANCH_MANAGER',
   'SUPER_ADMIN',
 ];
+
+async function resolveOptionalAuth(
+  headers: Record<string, string | undefined>,
+  cookie?: Record<string, { value?: unknown }>
+): Promise<AuthenticatedUser | null> {
+  const token = extractSessionToken(headers, cookie);
+  if (!token) return null;
+  return await authService.validateSession(token);
+}
+
+function stripInternalSalonFields(salon: Salon): Salon {
+  const copy = { ...salon } as Salon & { ownerId?: unknown; passwordHash?: unknown };
+  delete copy.ownerId;
+  delete copy.passwordHash;
+  return copy;
+}
+
+function sanitizeSalonPublic(salon: Salon, includeEnabledWifiPassword = false): Salon {
+  const copy = { ...salon } as Salon & { ownerId?: unknown; passwordHash?: unknown };
+  delete copy.ownerId;
+  delete copy.passwordHash;
+  delete copy.upiPaymentId;
+  delete copy.email;
+  if (!includeEnabledWifiPassword || salon.enableLoungeWifi === false) {
+    delete copy.wifiPassword;
+  }
+  if (Array.isArray(salon.stylists)) {
+    copy.stylists = salon.stylists.map(({ phone: _phone, ...stylist }) => ({
+      ...stylist,
+      phone: '',
+    }));
+  }
+  return copy;
+}
 
 function buildSalonExpiryPolicyResponse(salon: Salon) {
   const settings = repository.getPlatformSettings();
@@ -70,8 +104,24 @@ async function authorizeSalonPolicyMutation(
 }
 
 export const salonRoutes = new Elysia({ prefix: '/api/salons' })
-  .get('/', async () => {
-    return await repository.getAllSalons();
+  .get('/', async ({ query, headers, cookie }) => {
+    const [allSalons, user] = await Promise.all([
+      repository.getAllSalons(),
+      resolveOptionalAuth(headers as any, cookie as any),
+    ]);
+
+    if (user?.role === 'SUPER_ADMIN') {
+      return allSalons.map(stripInternalSalonFields);
+    }
+
+    const wantDirectory = (query as any)?.directory === 'true';
+    if (!wantDirectory && user && SALON_OPERATIONAL_ROLES.includes(user.role)) {
+      return allSalons
+        .filter((s) => isAuthorizedSalonStaff(user, s.id, s))
+        .map(stripInternalSalonFields);
+    }
+
+    return allSalons.map((s) => sanitizeSalonPublic(s, false));
   })
 
   // 0. Real-Time Slug Availability & Collision Check
@@ -145,7 +195,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 1.1 List All Organizations (Optimized: O(1) single batch lookup)
-  .get('/organizations', async () => {
+  .get('/organizations', async ({ headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, ['SUPER_ADMIN']);
+    if (!guard.ok) return guard.body;
+
     const [orgs, allSalons] = await Promise.all([
       repository.getAllOrganizations(),
       repository.getAllSalons(),
@@ -178,11 +231,25 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   })
 
   // 1.2 Get Specific Organization and Quota Usage
-  .get('/organizations/:id', async ({ params, set }) => {
+  .get('/organizations/:id', async ({ params, headers, cookie, set }) => {
+    const guard = await requireAuthRole(headers as any, cookie as any, set, [
+      'SUPER_ADMIN',
+      'SALON_OWNER',
+      'BRANCH_MANAGER',
+    ]);
+    if (!guard.ok) return guard.body;
+
     const org = (await repository.getOrganizationById(params.id)) || (await repository.getOrganizationBySlug(params.id));
     if (!org) {
       set.status = 404;
       return { message: 'Organization not found' };
+    }
+    if (guard.user.role !== 'SUPER_ADMIN') {
+      const userOrgId = guard.user.organizationId || guard.user.organization?.id || null;
+      if (!userOrgId || userOrgId !== org.id) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Cross-tenant access denied' };
+      }
     }
     const branches = await repository.getSalonsByOrganizationId(org.id);
     return {
@@ -192,7 +259,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         maxBranches: org.maxBranches,
         tier: org.tier,
       },
-      branches,
+      branches: branches.map(stripInternalSalonFields),
     };
   })
 
@@ -357,16 +424,21 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
   )
 
   // 2. Get Salon by Slug or ID
-  .get('/:id', async ({ params, set }) => {
-    const salon = (await repository.getSalonBySlug(params.id)) ||
-                  (await repository.getAllSalons()).find(s => s.id === params.id);
+  .get('/:id', async ({ params, headers, cookie, set }) => {
+    const [salon, user] = await Promise.all([
+      (async () =>
+        (await repository.getSalonBySlug(params.id)) ||
+        (await repository.getAllSalons()).find(s => s.id === params.id))(),
+      resolveOptionalAuth(headers as any, cookie as any),
+    ]);
     if (!salon) {
       set.status = 404;
       return { message: 'Salon not found' };
     }
     const activeTickets = await repository.getActiveTickets(salon.id);
+    const isAuthorized = Boolean(user && isAuthorizedSalonStaff(user, salon.id, salon));
     return {
-      salon,
+      salon: isAuthorized ? stripInternalSalonFields(salon) : sanitizeSalonPublic(salon, true),
       activeQueueCount: activeTickets.length,
     };
   })
