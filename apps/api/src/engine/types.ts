@@ -607,6 +607,40 @@ export interface PlatformSettings {
   };
   media?: MediaDeliveryPolicy;
   landingPageConfig?: LandingPageConfig;
+  mobileApps?: Record<'consumer' | 'business' | 'partner', MobileAppConfig>;
+  mobileClients?: MobileApiClient[];
+}
+
+export type MobileAppType = 'consumer' | 'business' | 'partner';
+
+export interface MobileAppConfig {
+  app: MobileAppType;
+  displayName: string;
+  minVersionCode: number;
+  latestVersionCode: number;
+  maintenance: boolean;
+  maintenanceMessage: string;
+  announcement: {
+    active: boolean;
+    title: string;
+    body: string;
+    ctaUrl: string | null;
+  };
+  features: Record<string, boolean>;
+  supportPhone: string;
+  updatedAt: string;
+}
+
+export interface MobileApiClient {
+  id: string;
+  name: string;
+  app: MobileAppType;
+  keyPrefix: string;
+  keyHash: string;
+  status: 'ACTIVE' | 'REVOKED';
+  createdAt: string;
+  revokedAt: string | null;
+  notes: string;
 }
 
 export interface LandingPageConfig {

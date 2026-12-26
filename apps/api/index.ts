@@ -33,6 +33,7 @@ import { partnerRoutes, adminPartnerRoutes } from './src/routes/partner.routes';
 import { securityRoutes } from './src/routes/security.routes';
 import { loyaltyRoutes } from './src/routes/loyalty.routes';
 import { mediaRoutes } from './src/routes/media.routes';
+import { mobilePublicRoutes, adminMobileRoutes } from './src/routes/mobile.routes';
 import { sweepMediaTempFiles } from './src/services/media.service';
 import { compressionManager } from './src/engine/compression-manager';
 import { isAllowedOrigin } from './src/security/cors-validator';
@@ -245,6 +246,8 @@ const app = new Elysia()
   .use(securityRoutes)
   .use(loyaltyRoutes)
   .use(mediaRoutes)
+  .use(mobilePublicRoutes)
+  .use(adminMobileRoutes)
 
   // Subdirectory Shortcuts (/s/:slug)
   .get('/s/:slug', ({ params, redirect }) => redirect(`/customer.html?salon=${params.slug}`))

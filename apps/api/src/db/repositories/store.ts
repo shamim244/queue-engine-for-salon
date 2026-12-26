@@ -592,6 +592,12 @@ export function updatePlatformSettings(updates: Partial<PlatformSettings>): Plat
       ...updates.landingPageConfig,
     };
   }
+  if (updates.mobileApps) {
+    memoryStore.settings.mobileApps = updates.mobileApps;
+  }
+  if (updates.mobileClients) {
+    memoryStore.settings.mobileClients = updates.mobileClients;
+  }
 
   salonCache.clear();
   invalidateSalonCache().catch(() => {});

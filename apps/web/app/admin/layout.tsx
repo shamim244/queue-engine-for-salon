@@ -36,6 +36,8 @@ import {
   Bell,
   ArrowUpRight,
   User,
+  Smartphone,
+  KeyRound,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -83,6 +85,8 @@ function AdminShell({ children }: { children: React.ReactNode }) {
 
   const isCommsRoute = pathname?.startsWith("/admin/communications");
 
+  const isMobileRoute = pathname?.startsWith("/admin/mobile");
+
   const isSystemRoute =
     pathname?.startsWith("/admin/settings") ||
     pathname?.startsWith("/admin/security") ||
@@ -95,6 +99,7 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     growth: isGrowthRoute,
     partnersNested: pathname?.startsWith("/admin/partners"),
     comms: isCommsRoute,
+    mobile: isMobileRoute,
     system: isSystemRoute,
   });
 
@@ -116,6 +121,9 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     }
     if (isCommsRoute) {
       setExpandedSections((prev) => ({ ...prev, comms: true }));
+    }
+    if (isMobileRoute) {
+      setExpandedSections((prev) => ({ ...prev, mobile: true }));
     }
     if (isSystemRoute) {
       setExpandedSections((prev) => ({ ...prev, system: true }));
@@ -182,6 +190,8 @@ function AdminShell({ children }: { children: React.ReactNode }) {
     if (pathname?.startsWith("/admin/partners")) return "Partner & Affiliate Command Suite";
     if (pathname?.startsWith("/admin/loyalty")) return "Digital Loyalty Stamp Cards & Tier Rewards";
     if (pathname?.startsWith("/admin/communications")) return "Communications Hub (WhatsApp & SMS)";
+    if (pathname?.startsWith("/admin/mobile/keys")) return "Mobile API Keys & Client Registry";
+    if (pathname?.startsWith("/admin/mobile")) return "Mobile Apps Config & Remote Flags";
     if (pathname?.startsWith("/admin/settings")) return "Platform Configuration & Engine Settings";
     if (pathname?.startsWith("/admin/security")) return "Security, Access Control & Audit Log";
     if (pathname?.startsWith("/admin/profile")) return "Admin Profile & Credentials";
@@ -593,7 +603,56 @@ function AdminShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          {/* SECTION 5: System & DevOps */}
+          {/* SECTION 5: Mobile Apps */}
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => toggleSection("mobile")}
+              className="w-full flex items-center justify-between px-2.5 py-2 text-slate-300 hover:text-white hover:bg-slate-800/40 rounded-xl transition-colors font-semibold"
+            >
+              <div className="flex items-center gap-2 text-slate-200">
+                <Smartphone className="h-4 w-4 text-emerald-400" />
+                <span className="tracking-wide">Mobile Apps</span>
+              </div>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${
+                  expandedSections.mobile ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {expandedSections.mobile && (
+              <div className="pl-6 space-y-0.5 border-l border-slate-800 ml-4 py-0.5 animate-in fade-in duration-150">
+                {[
+                  { label: "App Config & Flags", href: "/admin/mobile", icon: Smartphone },
+                  { label: "API Keys & Clients", href: "/admin/mobile/keys", icon: KeyRound },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const isActive = pathname === item.href;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={onItemClick}
+                      className={`flex items-center justify-between px-3 py-1.5 rounded-lg font-medium transition-all ${
+                        isActive
+                          ? "bg-blue-600 text-white font-semibold shadow-sm"
+                          : "text-slate-400 hover:text-white hover:bg-slate-800/60"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </div>
+                      {isActive && <ChevronRight className="h-3 w-3 shrink-0 opacity-80" />}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 6: System & DevOps */}
           <div className="space-y-1">
             <button
               type="button"
