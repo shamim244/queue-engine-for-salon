@@ -7,6 +7,7 @@ import { queueRepo } from '../src/db/repositories/queue.repo';
 import { authService } from '../src/auth/auth-service';
 import { cacheService, InMemoryCacheAdapter, RedisCacheAdapter } from '../src/cache/cache.service';
 import { jobQueue } from '../src/worker/job-queue';
+import { issueWalkinToken } from '../src/security/walkin-token';
 import type { QueueTicket } from '../src/engine/types';
 
 function makeTicket(overrides: Partial<QueueTicket>): QueueTicket {
@@ -378,7 +379,7 @@ describe('Wave A: API Core Performance, Cache & Security Hardening', () => {
       }
     }
 
-    // Unauthenticated guest MUST get 403 on IN_CHAIR ticket across all 5 actions
+    // Unauthenticated requests MUST fail closed with 401 across all 5 actions (F-04)
     for (const act of actions) {
       const res = await app.handle(
         new Request(`http://localhost${act.path}`, {
@@ -387,14 +388,43 @@ describe('Wave A: API Core Performance, Cache & Security Hardening', () => {
           body: JSON.stringify(act.body(chairTicket.id)),
         })
       );
+      expect(res.status).toBe(401);
+    }
+
+    const chairWalkinToken = issueWalkinToken({
+      ticketId: chairTicket.id,
+      salonId: chairTicket.salonId,
+      phone: chairTicket.customerPhone,
+    });
+    const waitingWalkinToken = issueWalkinToken({
+      ticketId: waitingTicket.id,
+      salonId: waitingTicket.salonId,
+      phone: waitingTicket.customerPhone,
+    });
+
+    // Walk-in guest with valid token MUST get 403 on IN_CHAIR ticket across all 5 actions
+    for (const act of actions) {
+      const res = await app.handle(
+        new Request(`http://localhost${act.path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Walkin-Token': chairWalkinToken,
+          },
+          body: JSON.stringify(act.body(chairTicket.id)),
+        })
+      );
       expect(res.status).toBe(403);
     }
 
-    // Unauthenticated guest can still pause their WAITING walk-in ticket
+    // Walk-in guest with valid token can still pause their WAITING ticket
     const guestPauseRes = await app.handle(
       new Request('http://localhost/api/queue/pause', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Walkin-Token': waitingWalkinToken,
+        },
         body: JSON.stringify({ ticketId: waitingTicket.id, reason: 'Quick chai' }),
       })
     );

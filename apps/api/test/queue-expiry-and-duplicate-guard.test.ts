@@ -479,7 +479,8 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
           }),
         })
       );
-      const { ticket: myTicket } = await joinRes.json();
+      const { ticket: myTicket, walkinToken } = await joinRes.json();
+      expect(typeof walkinToken).toBe('string');
       await queueEngine.updateTicketNotes(myTicket.id, {
         notes: 'Mid fade with scissor trim',
         groomingTags: ['mid-fade'],
@@ -512,17 +513,25 @@ describe('IST Same-Day Expiry, Duplicate-Join Guard, PII Masking & Appointment I
       expect(histAuthData.activeTicket?.notes).toBe('Mid fade with scissor trim');
       expect(histAuthData.activeTicket?.groomingTags).toEqual(['mid-fade']);
 
-      // Unauthenticated GET /api/queue/customer/:phone keeps non-PII queue recovery but strips notes/groomingTags & masks phone
+      // Unauthenticated GET /api/queue/customer/:phone fails closed with 401 (F-02)
       const histAnonRes = await app.handle(
         new Request('http://localhost/api/queue/customer/9855500001')
       );
-      expect(histAnonRes.status).toBe(200);
-      const histAnonData = await histAnonRes.json();
-      expect(histAnonData.activeTicket?.id).toBe(myTicket.id);
-      expect(histAnonData.activeTicket?.customerPhone).toContain('***');
-      expect(histAnonData.activeTicket?.notes).toBeUndefined();
-      expect(histAnonData.activeTicket?.groomingTags).toBeUndefined();
-      expect(histAnonData.phone).toContain('***');
+      expect(histAnonRes.status).toBe(401);
+
+      // Walk-in token GET /api/queue/customer/:phone returns salon-scoped recovery while stripping notes/groomingTags & masking phone
+      const histWalkinRes = await app.handle(
+        new Request('http://localhost/api/queue/customer/9855500001', {
+          headers: { 'X-Walkin-Token': walkinToken },
+        })
+      );
+      expect(histWalkinRes.status).toBe(200);
+      const histWalkinData = await histWalkinRes.json();
+      expect(histWalkinData.activeTicket?.id).toBe(myTicket.id);
+      expect(histWalkinData.activeTicket?.customerPhone).toContain('***');
+      expect(histWalkinData.activeTicket?.notes).toBeUndefined();
+      expect(histWalkinData.activeTicket?.groomingTags).toBeUndefined();
+      expect(histWalkinData.phone).toContain('***');
 
       // Cross-tenant foreign staff GET /api/queue/customer/:phone filters out tickets from unauthorized salons
       const histForeignRes = await app.handle(

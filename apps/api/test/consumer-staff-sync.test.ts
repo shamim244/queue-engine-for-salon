@@ -232,9 +232,19 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
 
   describe('2. Consumer Queue Ticket Lifecycle, History, and IDOR Security', () => {
     it('GET /api/queue/customer/:phone should retrieve real seeded tickets, visit count, and loyalty stamps', async () => {
-      // Vikram Sharma (9876500001) is pre-seeded with 4 completed visits
-      const res = await app.handle(
+      // Unauthenticated lookup is rejected (F-02 fail-closed)
+      const unauthRes = await app.handle(
         new Request('http://localhost/api/queue/customer/9876500001')
+      );
+      expect(unauthRes.status).toBe(401);
+
+      // Vikram Sharma (9876500001) is pre-seeded with 4 completed visits
+      const auth = await authService.authenticateUser('vikram_sharma', 'Customer@123');
+      expect(auth).not.toBeNull();
+      const res = await app.handle(
+        new Request('http://localhost/api/queue/customer/9876500001', {
+          headers: { Authorization: `Bearer ${auth!.session.token}` },
+        })
       );
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -248,21 +258,31 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
     });
 
     it('GET /api/queue/customer/:phone should reject invalid or empty phone queries with 400 Bad Request', async () => {
+      // Unauthenticated requests fail closed before parameter validation
+      const unauthRes = await app.handle(
+        new Request('http://localhost/api/queue/customer/%20%20')
+      );
+      expect(unauthRes.status).toBe(401);
+
+      const auth = await authService.authenticateUser('vikram_sharma', 'Customer@123');
+      expect(auth).not.toBeNull();
+      const headers = { Authorization: `Bearer ${auth!.session.token}` };
+
       // Query with spaces or symbols only
       const resEmpty = await app.handle(
-        new Request('http://localhost/api/queue/customer/%20%20')
+        new Request('http://localhost/api/queue/customer/%20%20', { headers })
       );
       expect(resEmpty.status).toBe(400);
 
       // Query with letters only
       const resLetters = await app.handle(
-        new Request('http://localhost/api/queue/customer/guest-client')
+        new Request('http://localhost/api/queue/customer/guest-client', { headers })
       );
       expect(resLetters.status).toBe(400);
 
       // Query with fewer than 4 digits
       const resShort = await app.handle(
-        new Request('http://localhost/api/queue/customer/12')
+        new Request('http://localhost/api/queue/customer/12', { headers })
       );
       expect(resShort.status).toBe(400);
     });
@@ -314,10 +334,20 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
       expect(checkInRes.status).toBe(200);
       const checkInData = await checkInRes.json();
       const ticketId = checkInData.ticket.id;
+      const walkinToken = checkInData.walkinToken;
+      expect(typeof walkinToken).toBe('string');
 
-      // Query customer tickets endpoint
-      const custRes = await app.handle(
+      // Unauthenticated query is rejected (F-02 fail-closed)
+      const unauthCustRes = await app.handle(
         new Request(`http://localhost/api/queue/customer/${encodeURIComponent(testPhone)}`)
+      );
+      expect(unauthCustRes.status).toBe(401);
+
+      // Query customer tickets endpoint with matching signed walk-in token
+      const custRes = await app.handle(
+        new Request(`http://localhost/api/queue/customer/${encodeURIComponent(testPhone)}`, {
+          headers: { 'X-Walkin-Token': walkinToken },
+        })
       );
       expect(custRes.status).toBe(200);
       const custData = await custRes.json();
@@ -333,7 +363,9 @@ describe('Staff Station, Consumer Lifecycle, and 4-Way Synchronization Suite', (
 
       // Re-query customer tickets: activeTicket should be null, history should contain 1 completed visit
       const custRes2 = await app.handle(
-        new Request(`http://localhost/api/queue/customer/${encodeURIComponent(testPhone)}`)
+        new Request(`http://localhost/api/queue/customer/${encodeURIComponent(testPhone)}`, {
+          headers: { 'X-Walkin-Token': walkinToken },
+        })
       );
       const custData2 = await custRes2.json();
       expect(custData2.activeTicket).toBeNull();

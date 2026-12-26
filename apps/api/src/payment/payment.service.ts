@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { PaymentGatewayAdapter } from './adapter';
 import type {
   CreateOrderInput,
@@ -22,6 +23,35 @@ import { organizationRepo } from '../db/repositories/organization.repo';
 import { couponRepo } from '../db/repositories/coupon.repo';
 import { walletService } from '../wallet/wallet.service';
 import { referralService } from '../wallet/referral.service';
+
+const UTR_12_DIGIT_REGEX = /^\d{12}$/;
+
+export class PaymentError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'PaymentError';
+    this.statusCode = statusCode;
+  }
+}
+
+function assertValidUpiUtr(raw: string | null | undefined): string {
+  const utr = (raw || '').trim();
+  if (!UTR_12_DIGIT_REGEX.test(utr)) {
+    throw new PaymentError('Valid 12-digit numeric UPI Reference / UTR Number is required.', 400);
+  }
+  return utr;
+}
+
+async function assertNoDuplicateUtr(utr: string, orderId: string): Promise<void> {
+  const existing = await paymentRepo.findOrderByUtr(utr, orderId);
+  if (existing) {
+    throw new PaymentError(
+      'Duplicate transaction reference: this UTR has already been submitted for another order.',
+      409
+    );
+  }
+}
 
 export class PaymentService {
   private adapters: Map<PaymentProvider, PaymentGatewayAdapter> = new Map();
@@ -195,7 +225,16 @@ export class PaymentService {
   async verifyPayment(input: PaymentVerificationInput): Promise<PaymentVerificationResult> {
     const order = await paymentRepo.getOrderById(input.orderId);
     if (!order) {
-      throw new Error(`Payment order not found: ${input.orderId}`);
+      throw new PaymentError(`Payment order not found: ${input.orderId}`, 404);
+    }
+
+    // Manual UPI payments must never self-complete from a client-supplied reference.
+    if (order.provider === 'UPI_QR') {
+      return this.submitVerificationForReview(input);
+    }
+
+    if (order.provider === 'RAZORPAY') {
+      return this.verifyRazorpayWebhook(order, input);
     }
 
     if (order.status === 'COMPLETED') {
@@ -225,7 +264,7 @@ export class PaymentService {
       };
     }
 
-    const adapter = this.getAdapter(input.provider || order.provider);
+    const adapter = this.getAdapter(order.provider);
     const verification = await adapter.verifyPayment(order, input);
 
     if (!verification.verified) {
@@ -262,6 +301,172 @@ export class PaymentService {
     };
   }
 
+  private async verifyRazorpayWebhook(
+    order: PaymentOrder,
+    input: PaymentVerificationInput
+  ): Promise<PaymentVerificationResult> {
+    if (order.status === 'COMPLETED') {
+      const activeSub = order.organizationId
+        ? await paymentRepo.getActiveSubscriptionByOrgId(order.organizationId)
+        : null;
+      return {
+        success: true,
+        orderId: order.id,
+        status: 'COMPLETED',
+        transactionRef: order.transactionRef || '',
+        message: 'Order already completed.',
+        subscription: activeSub,
+      };
+    }
+    if (['REJECTED', 'EXPIRED', 'FAILED', 'PROCESSING'].includes(order.status)) {
+      throw new PaymentError(`Cannot verify order in ${order.status} state.`, 400);
+    }
+    if (order.expiresAt && new Date(order.expiresAt) < new Date()) {
+      await paymentRepo.updateOrderStatus(order.id, 'EXPIRED');
+      return {
+        success: false,
+        orderId: order.id,
+        status: 'EXPIRED',
+        transactionRef: '',
+        message: 'Payment session has expired. Please create a new order.',
+      };
+    }
+
+    const settings = await paymentRepo.getGatewaySettings();
+    const secret = settings.razorpayKeySecret?.trim() || process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+    const razorpayOrderId = order.providerOrderId || order.paymentData?.razorpayOrderId || '';
+    const paymentId = input.razorpayPaymentId?.trim() || '';
+    const signature = input.razorpaySignature?.trim() || '';
+
+    if (!settings.razorpayEnabled || !secret || !razorpayOrderId || !paymentId || !signature) {
+      return {
+        success: false,
+        orderId: order.id,
+        status: order.status,
+        transactionRef: '',
+        message: 'Valid Razorpay HMAC signature is required for payment verification.',
+      };
+    }
+
+    const expected = crypto
+      .createHmac('sha256', secret)
+      .update(`${razorpayOrderId}|${paymentId}`)
+      .digest('hex');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const actualBuf = Buffer.from(signature, 'utf8');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      return {
+        success: false,
+        orderId: order.id,
+        status: order.status,
+        transactionRef: '',
+        message: 'Invalid Razorpay signature. Payment verification failed.',
+      };
+    }
+
+    const claimed = await paymentRepo.claimOrderForProcessing(order.id, order.status);
+    if (!claimed) {
+      throw new PaymentError('Order is currently being processed.', 409);
+    }
+
+    let subscription: OrganizationSubscription | null = null;
+    try {
+      if (order.targetType === 'SUBSCRIPTION') {
+        subscription = await this.fulfillSubscription(order, paymentId);
+      }
+      await paymentRepo.updateOrderStatus(order.id, 'COMPLETED', paymentId, new Date());
+    } catch (err) {
+      await paymentRepo.updateOrderStatus(order.id, order.status);
+      throw err;
+    }
+
+    console.info('[payment.audit] razorpay_signature_verified', {
+      orderId: order.id,
+      transactionRef: paymentId,
+      organizationId: order.organizationId,
+    });
+
+    return {
+      success: true,
+      orderId: order.id,
+      status: 'COMPLETED',
+      transactionRef: paymentId,
+      message: 'Razorpay payment verified via HMAC signature.',
+      subscription,
+    };
+  }
+
+  /**
+   * Public HTTP verification endpoint handler: never self-completes non-Razorpay orders.
+   * Manual UPI/Cash/Wallet references are validated and queued as PENDING_APPROVAL.
+   */
+  async submitVerificationForReview(input: PaymentVerificationInput): Promise<PaymentVerificationResult> {
+    const order = await paymentRepo.getOrderById(input.orderId);
+    if (!order) {
+      throw new PaymentError(`Payment order not found: ${input.orderId}`, 404);
+    }
+
+    if (order.provider === 'RAZORPAY') {
+      return this.verifyRazorpayWebhook(order, input);
+    }
+
+    if (['COMPLETED', 'REJECTED', 'EXPIRED', 'FAILED', 'PROCESSING'].includes(order.status)) {
+      throw new PaymentError(
+        `Cannot verify payment for order in ${order.status} state.`,
+        order.status === 'COMPLETED' || order.status === 'PROCESSING' ? 409 : 400
+      );
+    }
+
+    if (order.status === 'PENDING' && order.expiresAt && new Date(order.expiresAt) < new Date()) {
+      await paymentRepo.updateOrderStatus(order.id, 'EXPIRED');
+      throw new PaymentError('Payment session has expired. Please create a new order.', 400);
+    }
+
+    if (order.provider === 'UPI_QR') {
+      const candidate = (input.transactionRef || '').trim() || (order.status === 'PENDING_APPROVAL' ? order.utrNumber : '');
+      const utr = assertValidUpiUtr(candidate);
+      await assertNoDuplicateUtr(utr, order.id);
+
+      await paymentRepo.submitManualPayment(order.id, utr, input.notes?.trim(), utr);
+      console.info('[payment.audit] verify_queued_for_approval', {
+        orderId: order.id,
+        provider: order.provider,
+        transactionRef: utr,
+        organizationId: order.organizationId,
+        status: 'PENDING_APPROVAL',
+      });
+
+      return {
+        success: true,
+        orderId: order.id,
+        status: 'PENDING_APPROVAL',
+        transactionRef: utr,
+        message: 'UTR submitted for admin verification. Subscription activates only after admin approval.',
+      };
+    }
+
+    const ref = (input.transactionRef || '').trim() || order.transactionRef || '';
+    if (ref) {
+      await assertNoDuplicateUtr(ref, order.id);
+    }
+    await paymentRepo.submitManualPayment(order.id, undefined, input.notes?.trim(), ref || undefined);
+    console.info('[payment.audit] verify_queued_for_approval', {
+      orderId: order.id,
+      provider: order.provider,
+      transactionRef: ref || null,
+      organizationId: order.organizationId,
+      status: 'PENDING_APPROVAL',
+    });
+
+    return {
+      success: true,
+      orderId: order.id,
+      status: 'PENDING_APPROVAL',
+      transactionRef: ref,
+      message: 'Payment reference submitted for admin verification. Subscription activates only after admin approval.',
+    };
+  }
+
   async submitManualPayment(input: SubmitManualPaymentInput): Promise<{
     success: boolean;
     orderId: string;
@@ -271,7 +476,7 @@ export class PaymentService {
   }> {
     const order = await paymentRepo.getOrderById(input.orderId);
     if (!order) {
-      throw new Error(`Payment order not found: ${input.orderId}`);
+      throw new PaymentError(`Payment order not found: ${input.orderId}`, 404);
     }
 
     if (order.status !== 'PENDING') {
@@ -284,29 +489,48 @@ export class PaymentService {
           message: 'Order already completed and active.',
         };
       }
-      throw new Error(`Cannot submit payment for order in ${order.status} state. Only PENDING orders can be submitted.`);
+      throw new PaymentError(
+        `Cannot submit payment for order in ${order.status} state. Only PENDING orders can be submitted.`,
+        400
+      );
     }
 
-    if (input.provider === 'UPI_QR') {
-      const utr = (input.utrNumber || '').trim();
-      if (!utr || utr.length < 6) {
-        throw new Error('Valid 12-digit UPI Reference / UTR Number is required.');
-      }
+    if (order.expiresAt && new Date(order.expiresAt) < new Date()) {
+      await paymentRepo.updateOrderStatus(order.id, 'EXPIRED');
+      throw new PaymentError('Payment session has expired. Please create a new order.', 400);
+    }
+
+    const effectiveProvider = order.provider === 'UPI_QR' ? 'UPI_QR' : input.provider;
+    let cleanUtr: string | undefined;
+    if (effectiveProvider === 'UPI_QR') {
+      cleanUtr = assertValidUpiUtr(input.utrNumber);
+      await assertNoDuplicateUtr(cleanUtr, order.id);
     }
 
     const updated = await paymentRepo.submitManualPayment(
       input.orderId,
-      input.utrNumber?.trim(),
-      input.notes?.trim()
+      cleanUtr,
+      input.notes?.trim(),
+      cleanUtr
     );
+
+    if (cleanUtr) {
+      console.info('[payment.audit] manual_upi_submitted', {
+        orderId: order.id,
+        provider: effectiveProvider,
+        transactionRef: cleanUtr,
+        organizationId: order.organizationId,
+        status: 'PENDING_APPROVAL',
+      });
+    }
 
     return {
       success: true,
       orderId: updated?.id || input.orderId,
       status: 'PENDING_APPROVAL',
-      utrNumber: updated?.utrNumber || input.utrNumber || null,
+      utrNumber: updated?.utrNumber || cleanUtr || null,
       message:
-        input.provider === 'UPI_QR'
+        effectiveProvider === 'UPI_QR'
           ? 'UTR submitted successfully! Your plan will activate once Admin verifies the payment.'
           : 'Cash payment request submitted! Admin will activate your plan upon cash receipt.',
     };

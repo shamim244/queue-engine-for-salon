@@ -254,19 +254,22 @@
 
   <script>
     const urlParams = new URLSearchParams(window.location.search);
-    const salonSlug = urlParams.get('salon') || 'aura-salon';
+    const pathMatch = window.location.pathname.match(/\/api\/salons\/([^/]+)\/poster\/?$/);
+    const salonSlug = urlParams.get('salon') || (pathMatch ? decodeURIComponent(pathMatch[1]) : 'aura-salon');
 
     async function loadSalonPoster() {
       try {
-        const res = await fetch(`/api/salons/${salonSlug}`);
+        const res = await fetch(`/api/salons/${encodeURIComponent(salonSlug)}`);
+        if (!res.ok) return;
         const data = await res.json();
         const salon = data.salon;
+        if (!salon) return;
 
         document.getElementById('salonName').innerText = salon.name;
         document.getElementById('salonAddress').innerText = salon.address || 'Signature Grooming & Hair Care';
 
         // Target URL for customer checkin
-        const checkinUrl = `${window.location.origin}/customer.html?salon=${salon.slug}`;
+        const checkinUrl = `${window.location.origin}/s/${encodeURIComponent(salon.slug)}`;
 
         // Render QR Code
         new QRCode(document.getElementById('qrcode'), {

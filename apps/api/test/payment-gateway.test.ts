@@ -231,21 +231,30 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       expect(orderResult.provider).toBe('UPI_QR');
       expect(orderResult.paymentData.upiString).toBeDefined();
 
-      // 4. Verify payment with UTR
+      // 4. Verify payment with 12-digit UTR queues PENDING_APPROVAL (no self-completion)
       const verifyResult = await paymentService.verifyPayment({
         orderId: orderResult.orderId,
         provider: 'UPI_QR',
-        transactionRef: 'UTR-TEST-11223344',
+        transactionRef: '556677889900',
       });
 
       expect(verifyResult.success).toBe(true);
-      expect(verifyResult.status).toBe('COMPLETED');
-      expect(verifyResult.subscription).toBeDefined();
-      expect(verifyResult.subscription?.organizationId).toBe(testOrg.id);
-      expect(verifyResult.subscription?.planId).toBe(plan.id);
-      expect(verifyResult.subscription?.cycle).toBe('3m');
+      expect(verifyResult.status).toBe('PENDING_APPROVAL');
+      expect(verifyResult.subscription).toBeUndefined();
 
-      // 5. Verify organization quotas were updated dynamically
+      // 5. Admin approves -> COMPLETED, subscription ACTIVE, quotas updated
+      const approveResult = await paymentService.approvePaymentOrder({
+        orderId: orderResult.orderId,
+        adminId: 'admin_test',
+      });
+      expect(approveResult.success).toBe(true);
+      expect(approveResult.status).toBe('COMPLETED');
+      expect(approveResult.subscription).toBeDefined();
+      expect(approveResult.subscription?.organizationId).toBe(testOrg.id);
+      expect(approveResult.subscription?.planId).toBe(plan.id);
+      expect(approveResult.subscription?.cycle).toBe('3m');
+
+      // 6. Verify organization quotas were updated dynamically
       const updatedOrg = await organizationRepo.getOrganizationById(testOrg.id);
       expect(updatedOrg?.planId).toBe(plan.id);
       expect(updatedOrg?.maxBranches).toBe(5);
@@ -315,10 +324,14 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
         features: [],
       });
 
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+      const adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
+
       const res = await app.handle(
         new Request('http://localhost/api/payments/create-order', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetType: 'SUBSCRIPTION',
             targetId: plan.id,
@@ -336,7 +349,11 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       expect(json.order.paymentData.upiString).toBeDefined();
     });
 
-    it('POST /api/payments/verify should verify payment and update order status', async () => {
+    it('POST /api/payments/verify should queue order as PENDING_APPROVAL until admin approves', async () => {
+      await authService.seedDefaultUsers();
+      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
+      const adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
+
       // First create order
       const plan = await planRepo.createPlan({
         name: 'Verify REST Plan',
@@ -353,7 +370,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const createRes = await app.handle(
         new Request('http://localhost/api/payments/create-order', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetType: 'SUBSCRIPTION',
             targetId: plan.id,
@@ -367,11 +384,11 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const createJson = await createRes.json();
       const orderId = createJson.order.orderId;
 
-      // Now verify
+      // Now verify -> queues PENDING_APPROVAL (never self-completes)
       const verifyRes = await app.handle(
         new Request('http://localhost/api/payments/verify', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             orderId,
             provider: 'CASH',
@@ -383,14 +400,19 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       expect(verifyRes.status).toBe(200);
       const verifyJson = await verifyRes.json();
       expect(verifyJson.success).toBe(true);
-      expect(verifyJson.status).toBe('COMPLETED');
-      expect(verifyJson.transactionRef).toContain('CASH-');
+      expect(verifyJson.status).toBe('PENDING_APPROVAL');
+
+      // Admin approves -> COMPLETED & subscription ACTIVE
+      const approveRes = await app.handle(
+        new Request('http://localhost/api/payments/admin/approve', {
+          method: 'POST',
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderId }),
+        })
+      );
+      expect(approveRes.status).toBe(200);
 
       // Check order via GET /api/payments/:id (authenticated)
-      await authService.seedDefaultUsers();
-      const adminAuth = await authService.authenticateUser('admin', 'Admin@123');
-      const adminHeaders = { Authorization: `Bearer ${adminAuth?.session?.token || ''}` };
-
       const getOrderRes = await app.handle(
         new Request(`http://localhost/api/payments/${orderId}`, {
           method: 'GET',
@@ -461,7 +483,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const createOrderRes = await app.handle(
         new Request('http://localhost/api/payments/create-order', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetType: 'SUBSCRIPTION',
             targetId: testPlan.id,
@@ -481,7 +503,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const submitUtrRes = await app.handle(
         new Request('http://localhost/api/payments/submit-manual', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             orderId: order.orderId,
             provider: 'UPI_QR',
@@ -535,7 +557,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       const order2Res = await app.handle(
         new Request('http://localhost/api/payments/create-order', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetType: 'SUBSCRIPTION',
             targetId: testPlan.id,
@@ -552,7 +574,7 @@ describe('Universal Pluggable Payment Gateway Engine - Unit & Integration Tests'
       await app.handle(
         new Request('http://localhost/api/payments/submit-manual', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...adminHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             orderId: order2.orderId,
             provider: 'CASH',

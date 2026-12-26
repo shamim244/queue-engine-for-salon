@@ -7,6 +7,12 @@ import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { parseAndValidateMobile } from '../security/phone-validator';
 import { extractSessionToken, requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+import {
+  issueWalkinToken,
+  verifyWalkinToken,
+  extractWalkinToken,
+  type WalkinTokenPayload,
+} from '../security/walkin-token';
 import { cacheService } from '../cache/cache.service';
 import type { QueueTicket, Salon, UserRole } from '../engine/types';
 import {
@@ -51,14 +57,75 @@ function sanitizeTicketForCaller<T extends QueueTicket & Record<string, any>>(
   isMine: boolean
 ): T & { isMine: boolean } {
   if (canViewPii) {
-    return { ...ticket, isMine };
+    const { doNotExpireBy: _by, doNotExpireReason: _reason, doNotExpireAt: _at, ...safe } = ticket;
+    return { ...(safe as T), isMine };
   }
-  const { notes: _notes, groomingTags: _groomingTags, ...rest } = ticket;
+  const {
+    notes: _notes,
+    groomingTags: _groomingTags,
+    customerId: _customerId,
+    doNotExpireBy: _by,
+    doNotExpireReason: _reason,
+    doNotExpireAt: _at,
+    ...rest
+  } = ticket;
   return {
     ...(rest as T),
     customerPhone: maskPhoneNumber(ticket.customerPhone),
     isMine: false,
   };
+}
+
+function sanitizePublicQueueTicket(ticket: QueueTicket & Record<string, any>) {
+  return {
+    id: ticket.id,
+    salonId: ticket.salonId,
+    stylistId: ticket.stylistId,
+    ticketNumber: ticket.ticketNumber,
+    customerName: ticket.customerName,
+    customerPhone: maskPhoneNumber(ticket.customerPhone),
+    serviceId: ticket.serviceId,
+    serviceName: ticket.serviceName,
+    selectedAddOns: ticket.selectedAddOns,
+    totalPrice: ticket.totalPrice,
+    totalDurationMinutes: ticket.totalDurationMinutes,
+    status: ticket.status,
+    source: ticket.source,
+    routingPreference: ticket.routingPreference,
+    estimatedWaitMinutes: ticket.estimatedWaitMinutes,
+    checkInTime: ticket.checkInTime,
+    summonedTime: ticket.summonedTime,
+    startedTime: ticket.startedTime,
+    completedTime: ticket.completedTime,
+    positionInQueue: ticket.positionInQueue,
+    expiresAt: ticket.expiresAt,
+    expiredAt: ticket.expiredAt,
+    doNotExpire: ticket.doNotExpire,
+    carryOverCount: ticket.carryOverCount,
+    salonDate: ticket.salonDate,
+    salonTimezone: ticket.salonTimezone,
+    isMine: false,
+  };
+}
+
+function maskMutationTicketResponse<T extends QueueTicket | null>(
+  ticket: T,
+  isStaffOrOwner: boolean
+): T {
+  if (!ticket || isStaffOrOwner) return ticket;
+  const {
+    notes: _notes,
+    groomingTags: _groomingTags,
+    customerId: _customerId,
+    doNotExpireBy: _by,
+    doNotExpireReason: _reason,
+    doNotExpireAt: _at,
+    ...rest
+  } = ticket as QueueTicket & Record<string, any>;
+  return {
+    ...rest,
+    customerPhone: maskPhoneNumber(ticket.customerPhone),
+  } as T;
 }
 
 async function resolveOptionalAuth(headers: any, cookie: any): Promise<AuthenticatedUser | null> {
@@ -67,17 +134,60 @@ async function resolveOptionalAuth(headers: any, cookie: any): Promise<Authentic
   return await authService.validateSession(token);
 }
 
+type TicketActor =
+  | { ok: true; auth: AuthenticatedUser | null; walkinPayload: WalkinTokenPayload | null }
+  | { ok: false; body: { success: false; message: string } };
+
+async function precheckTicketActor(
+  headers: any,
+  cookie: any,
+  set: any,
+  ticketId: string
+): Promise<TicketActor> {
+  const auth = await resolveOptionalAuth(headers, cookie);
+  if (auth) {
+    return { ok: true, auth, walkinPayload: null };
+  }
+
+  const rawWalkin = extractWalkinToken(headers);
+  if (!rawWalkin) {
+    set.status = 401;
+    return { ok: false, body: { success: false, message: 'Authentication required' } };
+  }
+
+  const verified = verifyWalkinToken(rawWalkin);
+  if (!verified.valid) {
+    set.status = 401;
+    return { ok: false, body: { success: false, message: 'Authentication required' } };
+  }
+
+  if (verified.payload.ticketId !== ticketId) {
+    set.status = 403;
+    return { ok: false, body: { success: false, message: 'Forbidden: Walk-in token does not match this ticket' } };
+  }
+
+  return { ok: true, auth: null, walkinPayload: verified.payload };
+}
+
 async function authorizeTicketSelfOrStaff(params: {
   ticket: QueueTicket;
   headers: any;
   cookie: any;
   set: any;
   actionLabel: string;
+  actor?: Extract<TicketActor, { ok: true }>;
 }): Promise<
   | { ok: true; isStaffOrOwner: boolean; auth: AuthenticatedUser | null }
   | { ok: false; body: { success: false; message: string } }
 > {
-  const auth = await resolveOptionalAuth(params.headers, params.cookie);
+  let actor = params.actor;
+  if (!actor) {
+    const checked = await precheckTicketActor(params.headers, params.cookie, params.set, params.ticket.id);
+    if (!checked.ok) return checked;
+    actor = checked;
+  }
+
+  const { auth, walkinPayload } = actor;
   let isStaffOrOwner = false;
 
   if (auth) {
@@ -106,6 +216,17 @@ async function authorizeTicketSelfOrStaff(params: {
       params.set.status = 403;
       return { ok: false, body: { success: false, message: 'Forbidden: Insufficient privileges' } };
     }
+  } else if (walkinPayload) {
+    if (
+      walkinPayload.ticketId !== params.ticket.id ||
+      walkinPayload.salonId !== params.ticket.salonId
+    ) {
+      params.set.status = 403;
+      return { ok: false, body: { success: false, message: 'Forbidden: Walk-in token does not match this ticket' } };
+    }
+  } else {
+    params.set.status = 401;
+    return { ok: false, body: { success: false, message: 'Authentication required' } };
   }
 
   if (
@@ -352,7 +473,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
           customerPhone: resolvedPhone,
           customerId,
         });
-        return { success: true, ticket };
+        const walkinToken = issueWalkinToken({
+          ticketId: ticket.id,
+          salonId: ticket.salonId,
+          phone: ticket.customerPhone || resolvedPhone || null,
+        });
+        return { success: true, ticket, walkinToken };
       } finally {
         if (lockKey && lockAcquired) {
           await cacheService.del(lockKey).catch(() => {});
@@ -424,10 +550,21 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
     })
   })
 
-  // 3. Get Active Queue for a Salon (PII-masked for public displays/guests; full phone for authorized salon staff/owner)
-  .get('/active/:salonId', async ({ params, headers, cookie }) => {
+  // 3. Get Active Queue for a Salon (PII-masked minimal display fields for public lobby TV; full fields for authorized salon staff/owner)
+  .get('/active/:salonId', async ({ params, headers, cookie, set }) => {
+    const clientIp = rateLimiter.getClientIp(headers);
+    const attempt = rateLimiter.checkLimit(`queue:active:${clientIp}`, 60, 60);
+    if (!attempt.allowed) {
+      set.status = 429;
+      set.headers['Retry-After'] = String(attempt.retryAfter || 60);
+      return { success: false, message: `Too many requests. Please wait ${attempt.retryAfter} seconds.` };
+    }
+
     const [salon, auth] = await Promise.all([
-      repository.getSalonBySlug(params.salonId).catch(() => null),
+      repository
+        .getSalonBySlug(params.salonId)
+        .catch(() => null)
+        .then((s) => s || repository.getSalonById(params.salonId).catch(() => null)),
       resolveOptionalAuth(headers, cookie),
     ]);
     const targetSalonId = salon?.id || params.salonId;
@@ -436,14 +573,14 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
 
     const tickets = rawTickets.map((t) => {
       const isMine = isCallerTicketOwner(auth, t);
-      if (canViewPii || isMine) {
+      if (canViewPii) {
         return { ...t, isMine };
       }
-      return {
-        ...t,
-        customerPhone: maskPhoneNumber(t.customerPhone),
-        isMine: false,
-      };
+      if (isMine) {
+        const { doNotExpireBy: _by, doNotExpireReason: _reason, doNotExpireAt: _at, ...safeMine } = t as QueueTicket & Record<string, any>;
+        return { ...safeMine, isMine: true };
+      }
+      return sanitizePublicQueueTicket(t as QueueTicket & Record<string, any>);
     });
 
     return {
@@ -733,15 +870,13 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   .post('/cancel', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, reason } = body as { ticketId: string; reason?: string };
+      const actor = await precheckTicketActor(headers, cookie, set, ticketId);
+      if (!actor.ok) return actor.body;
+
       const existing = await repository.getTicketById(ticketId);
       if (!existing) {
         set.status = 404;
         return { success: false, message: 'Ticket not found' };
-      }
-
-      if (TERMINAL_QUEUE_STATUSES.includes(existing.status)) {
-        set.status = 400;
-        return { success: false, message: `Ticket is already ${existing.status.toLowerCase()}` };
       }
 
       const authCheck = await authorizeTicketSelfOrStaff({
@@ -750,11 +885,17 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         cookie,
         set,
         actionLabel: 'cancel',
+        actor,
       });
       if (!authCheck.ok) return authCheck.body;
 
+      if (TERMINAL_QUEUE_STATUSES.includes(existing.status)) {
+        set.status = 400;
+        return { success: false, message: `Ticket is already ${existing.status.toLowerCase()}` };
+      }
+
       const ticket = await queueEngine.cancelTicket(ticketId, reason, authCheck.isStaffOrOwner);
-      return { success: true, ticket };
+      return { success: true, ticket: maskMutationTicketResponse(ticket, authCheck.isStaffOrOwner) };
     } catch (err: any) {
       console.error('[queueRoutes:cancel] Error:', err);
       set.status = 400;
@@ -771,6 +912,9 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   .post('/switch-preference', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, stylistId } = body as { ticketId: string; stylistId: string | null };
+      const actor = await precheckTicketActor(headers, cookie, set, ticketId);
+      if (!actor.ok) return actor.body;
+
       const existing = await repository.getTicketById(ticketId);
       if (!existing) {
         set.status = 404;
@@ -783,11 +927,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         cookie,
         set,
         actionLabel: 'modify',
+        actor,
       });
       if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.switchStylistPreference(ticketId, stylistId || null);
-      return { success: true, ticket: updated };
+      return { success: true, ticket: maskMutationTicketResponse(updated, authCheck.isStaffOrOwner) };
     } catch (err: any) {
       console.error('[queueRoutes:switch-preference] Error:', err);
       set.status = 400;
@@ -829,6 +974,9 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   .post('/pause', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, reason } = body as { ticketId: string; reason?: string };
+      const actor = await precheckTicketActor(headers, cookie, set, ticketId);
+      if (!actor.ok) return actor.body;
+
       const existing = await repository.getTicketById(ticketId);
       if (!existing) {
         set.status = 404;
@@ -841,11 +989,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         cookie,
         set,
         actionLabel: 'pause',
+        actor,
       });
       if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.pauseTicket(ticketId, reason);
-      return { success: true, ticket: updated };
+      return { success: true, ticket: maskMutationTicketResponse(updated, authCheck.isStaffOrOwner) };
     } catch (err: any) {
       console.error('[queueRoutes:pause] Error:', err);
       set.status = 400;
@@ -862,6 +1011,9 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   .post('/resume', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId } = body as { ticketId: string };
+      const actor = await precheckTicketActor(headers, cookie, set, ticketId);
+      if (!actor.ok) return actor.body;
+
       const existing = await repository.getTicketById(ticketId);
       if (!existing) {
         set.status = 404;
@@ -874,11 +1026,12 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         cookie,
         set,
         actionLabel: 'resume',
+        actor,
       });
       if (!authCheck.ok) return authCheck.body;
 
       const updated = await queueEngine.resumeTicket(ticketId);
-      return { success: true, ticket: updated };
+      return { success: true, ticket: maskMutationTicketResponse(updated, authCheck.isStaffOrOwner) };
     } catch (err: any) {
       console.error('[queueRoutes:resume] Error:', err);
       set.status = 400;
@@ -895,6 +1048,9 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
   .post('/update-services', async ({ body, headers, cookie, set }) => {
     try {
       const { ticketId, addOnIds, serviceId } = body as { ticketId: string; addOnIds: string[]; serviceId?: string };
+      const actor = await precheckTicketActor(headers, cookie, set, ticketId);
+      if (!actor.ok) return actor.body;
+
       const existing = await repository.getTicketById(ticketId);
       if (!existing) {
         set.status = 404;
@@ -907,6 +1063,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         cookie,
         set,
         actionLabel: 'modify',
+        actor,
       });
       if (!authCheck.ok) return authCheck.body;
 
@@ -914,7 +1071,7 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
         addOnIds,
         serviceId,
       });
-      return { success: true, ticket: updated };
+      return { success: true, ticket: maskMutationTicketResponse(updated, authCheck.isStaffOrOwner) };
     } catch (err: any) {
       console.error('[queueRoutes:update-services] Error:', err);
       set.status = 400;
@@ -1011,6 +1168,30 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
 
   // 10. Get Customer Tickets, Active Waiting Ticket & Visit History (/me portal)
   .get('/customer/:phone', async ({ params, headers, cookie, set }) => {
+    const clientIp = rateLimiter.getClientIp(headers);
+    const attempt = rateLimiter.checkLimit(`queue:customer:${clientIp}`, 60, 60);
+    if (!attempt.allowed) {
+      set.status = 429;
+      set.headers['Retry-After'] = String(attempt.retryAfter || 60);
+      return { success: false, message: `Too many requests. Please wait ${attempt.retryAfter} seconds.` };
+    }
+
+    const auth = await resolveOptionalAuth(headers, cookie);
+    let walkinPayload: WalkinTokenPayload | null = null;
+    if (!auth) {
+      const rawWalkin = extractWalkinToken(headers);
+      if (!rawWalkin) {
+        set.status = 401;
+        return { success: false, message: 'Authentication required' };
+      }
+      const verified = verifyWalkinToken(rawWalkin);
+      if (!verified.valid) {
+        set.status = 401;
+        return { success: false, message: 'Authentication required' };
+      }
+      walkinPayload = verified.payload;
+    }
+
     const rawPhone = decodeURIComponent(params.phone || '').trim();
     const cleanDigits = rawPhone.replace(/[^0-9]/g, '');
 
@@ -1019,7 +1200,6 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
       return { success: false, message: 'Valid phone number with at least 4 digits required' };
     }
 
-    const auth = await resolveOptionalAuth(headers, cookie);
     if (auth && auth.role === 'CUSTOMER') {
       const userDigits = (auth.phone || '').replace(/[^0-9]/g, '');
       const queryDigits = cleanDigits;
@@ -1033,25 +1213,35 @@ export const queueRoutes = new Elysia({ prefix: '/api/queue' })
     } else if (auth && auth.role !== 'SUPER_ADMIN' && !['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role)) {
       set.status = 403;
       return { success: false, message: 'Forbidden: Insufficient privileges' };
+    } else if (walkinPayload) {
+      const tokenLast10 = extractPhoneLast10(walkinPayload.phone);
+      const queryLast10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : '';
+      if (!tokenLast10 || !queryLast10 || tokenLast10 !== queryLast10) {
+        set.status = 403;
+        return { success: false, message: 'Forbidden: Walk-in token does not match this phone number' };
+      }
     }
 
     const rawTickets = await repository.getTicketsByCustomer(rawPhone);
     const allSalons = await repository.getAllSalons();
     const isScopedSalonRole = Boolean(auth && ['STAFF', 'SALON_OWNER', 'BRANCH_MANAGER'].includes(auth.role));
 
-    // Cross-tenant isolation: staff/owners/branch-managers only see tickets belonging to their authorized salons
+    // Cross-tenant isolation: staff/owners/branch-managers only see tickets belonging to their authorized salons;
+    // walk-in tokens only see tickets belonging to the issuing salon
     const visibleTickets = isScopedSalonRole
       ? rawTickets.filter((t) => {
           const salon = allSalons.find((s) => s.id === t.salonId);
           return isAuthorizedSalonStaff(auth, t.salonId, salon);
         })
-      : rawTickets;
+      : walkinPayload
+        ? rawTickets.filter((t) => t.salonId === walkinPayload!.salonId)
+        : rawTickets;
 
     // Map tickets with salon details, stylist names, and caller-scoped PII redaction
     const enrichedTickets = visibleTickets.map((t) => {
       const salon = allSalons.find((s) => s.id === t.salonId);
       const stylist = salon?.stylists.find((st) => st.id === t.stylistId);
-      const isMine = isCallerTicketOwner(auth, t);
+      const isMine = walkinPayload ? t.id === walkinPayload.ticketId : isCallerTicketOwner(auth, t);
       const canViewPii = canCallerViewTicketPii(auth, t, salon);
       return {
         ...sanitizeTicketForCaller(t, canViewPii, isMine),

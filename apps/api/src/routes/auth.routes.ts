@@ -7,7 +7,13 @@ import { websocketHub } from '../websocket/hub';
 import { rateLimiter } from '../security/rate-limiter';
 import { securityRepo } from '../db/repositories/security.repo';
 import { uniquenessService } from '../security/uniqueness.service';
-import { requireAuthRole, isAuthorizedSalonStaff } from '../security/route-auth';
+import {
+  requireAuthRole,
+  isAuthorizedSalonStaff,
+  extractSessionToken,
+  setSessionCookie,
+  clearSessionCookie,
+} from '../security/route-auth';
 import { stylistRepo } from '../db/repositories/stylist.repo';
 
 const OWNER_STAFF_ROLES = ['SALON_OWNER', 'BRANCH_MANAGER', 'SUPER_ADMIN'] as const;
@@ -27,7 +33,20 @@ function hasTenantStaffAccess(
 
 export const authRoutes = new Elysia({ prefix: '/api/auth' })
   // 0. Real-Time Username Availability & Collision Check
-  .get('/check-username', async ({ query, set }) => {
+  .get('/check-username', async ({ query, headers, set }) => {
+    const clientIp = rateLimiter.getClientIp(headers as Record<string, string | undefined>);
+    const limit = rateLimiter.checkLimit(`check-username:${clientIp}`, 30, 60);
+    if (!limit.allowed) {
+      const retryAfter = limit.retryAfter || 60;
+      set.status = 429;
+      set.headers['Retry-After'] = String(retryAfter);
+      return {
+        success: false,
+        available: false,
+        message: `Too many requests. Please wait ${retryAfter} seconds before trying again.`,
+      };
+    }
+
     const rawUsername = (query.username || '').trim();
     if (!rawUsername) {
       set.status = 400;
@@ -46,7 +65,20 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
     };
   })
   // 0b. Real-Time Email Uniqueness Check (Tier-1 Primary Login Credential)
-  .get('/check-email', async ({ query, set }) => {
+  .get('/check-email', async ({ query, headers, set }) => {
+    const clientIp = rateLimiter.getClientIp(headers as Record<string, string | undefined>);
+    const limit = rateLimiter.checkLimit(`check-email:${clientIp}`, 30, 60);
+    if (!limit.allowed) {
+      const retryAfter = limit.retryAfter || 60;
+      set.status = 429;
+      set.headers['Retry-After'] = String(retryAfter);
+      return {
+        success: false,
+        available: false,
+        message: `Too many requests. Please wait ${retryAfter} seconds before trying again.`,
+      };
+    }
+
     const rawEmail = (query.email || '').trim();
     if (!rawEmail) {
       set.status = 400;
@@ -65,45 +97,57 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
     };
   })
   // 1. User Login (Super Admin, Owner, Staff via Username, Phone, or Email)
-  .post('/login', async ({ body, headers, set, cookie: { engine_session } }) => {
+  .post('/login', async ({ body, headers, request, set, cookie }) => {
     const b = body as { identifier?: string; username?: string; password: string };
-    const identifier = b.identifier || b.username;
+    const identifier = (b.identifier || b.username || '').trim();
     if (!identifier) {
       set.status = 400;
       return { message: 'Username, phone number, or email is required' };
     }
 
-    const clientIp = rateLimiter.getClientIp(headers);
-    const rateKey = `login:${clientIp}:${identifier.toLowerCase()}`;
+    const clientIp = rateLimiter.getClientIp(headers as Record<string, string | undefined>);
+    const normalizedId = identifier.toLowerCase();
+    const accountRateKey = `login:acct:${normalizedId}`;
+    const ipRateKey = `login:ip:${clientIp}`;
     const securitySettings = await securityRepo.getSettings();
+    const windowSeconds = securitySettings.loginWindowSeconds || 900;
+    const ipMaxAttempts = securitySettings.loginMaxAttempts || 10;
+    const accountMaxAttempts = Math.min(securitySettings.loginMaxAttempts || 5, 5);
 
-    const blockCheck = rateLimiter.isBlocked(rateKey, securitySettings.loginMaxAttempts, securitySettings.loginWindowSeconds);
-    if (!blockCheck.allowed) {
+    const accountBlock = rateLimiter.isBlocked(accountRateKey, accountMaxAttempts, windowSeconds);
+    const ipBlock = rateLimiter.isBlocked(ipRateKey, ipMaxAttempts, windowSeconds);
+    if (!accountBlock.allowed || !ipBlock.allowed) {
+      const retryAfter = Math.max(accountBlock.retryAfter || 0, ipBlock.retryAfter || 0) || 60;
       set.status = 429;
-      set.headers['Retry-After'] = String(blockCheck.retryAfter || 60);
-      return { message: `Too many failed login attempts. Please wait ${blockCheck.retryAfter} seconds before trying again.` };
+      set.headers['Retry-After'] = String(retryAfter);
+      return {
+        success: false,
+        message: `Too many failed login attempts. Please wait ${retryAfter} seconds before trying again.`,
+        retryAfter,
+      };
     }
 
     const authContext = await authService.authenticateUser(identifier, b.password);
     if (!authContext) {
-      const attempt = rateLimiter.checkLimit(rateKey, securitySettings.loginMaxAttempts, securitySettings.loginWindowSeconds);
-      if (!attempt.allowed) {
+      const accountAttempt = rateLimiter.checkLimit(accountRateKey, accountMaxAttempts, windowSeconds);
+      const ipAttempt = rateLimiter.checkLimit(ipRateKey, ipMaxAttempts, windowSeconds);
+      if (!accountAttempt.allowed || !ipAttempt.allowed) {
+        const retryAfter = Math.max(accountAttempt.retryAfter || 0, ipAttempt.retryAfter || 0) || 60;
         set.status = 429;
-        set.headers['Retry-After'] = String(attempt.retryAfter || 60);
-        return { message: `Too many failed login attempts. Please wait ${attempt.retryAfter} seconds before trying again.` };
+        set.headers['Retry-After'] = String(retryAfter);
+        return {
+          success: false,
+          message: `Too many failed login attempts. Please wait ${retryAfter} seconds before trying again.`,
+          retryAfter,
+        };
       }
       set.status = 401;
       return { message: 'Invalid credentials' };
     }
 
-    rateLimiter.reset(rateKey);
+    rateLimiter.reset(accountRateKey);
 
-    // Set HTTP-Only 30-Day Session Cookie
-    engine_session.value = authContext.session.token;
-    engine_session.httpOnly = true;
-    engine_session.sameSite = 'lax';
-    engine_session.path = '/';
-    engine_session.maxAge = 30 * 24 * 60 * 60; // 30 days
+    setSessionCookie(cookie, authContext.session.token, headers as Record<string, string | undefined>, request);
 
     return {
       success: true,
@@ -137,7 +181,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 2. Rapid 4-Digit PIN Switch (Shared Mirror Tablet)
-  .post('/pin-switch', async ({ body, headers, set, cookie: { engine_session } }) => {
+  .post('/pin-switch', async ({ body, headers, request, set, cookie }) => {
     const { salonId, staffId, pin } = body as { salonId: string; staffId: string; pin: string };
 
     const clientIp = rateLimiter.getClientIp(headers);
@@ -166,11 +210,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
 
     rateLimiter.reset(rateKey);
 
-    engine_session.value = authContext.session.token;
-    engine_session.httpOnly = true;
-    engine_session.sameSite = 'lax';
-    engine_session.path = '/';
-    engine_session.maxAge = 30 * 24 * 60 * 60;
+    setSessionCookie(cookie, authContext.session.token, headers as Record<string, string | undefined>, request);
 
     return {
       success: true,
@@ -193,10 +233,11 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 3. Inspect Current Session (Zero-Trust Validation)
-  .get('/me', async ({ headers, cookie: { engine_session }, set }) => {
-    const token =
-      headers.authorization?.replace(/^Bearer\s+/i, '') ||
-      (engine_session ? engine_session.value : null);
+  .get('/me', async ({ headers, cookie, set }) => {
+    const token = extractSessionToken(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>
+    );
 
     if (!token) {
       set.status = 401;
@@ -234,18 +275,16 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 4. Session Revocation / Logout
-  .post('/logout', async ({ headers, cookie: { engine_session } }) => {
-    const token =
-      headers.authorization?.replace(/^Bearer\s+/i, '') ||
-      (engine_session ? engine_session.value : null);
+  .post('/logout', async ({ headers, request, cookie }) => {
+    const token = extractSessionToken(
+      headers as Record<string, string | undefined>,
+      cookie as Record<string, { value?: unknown }>
+    );
 
     if (token) {
       await authService.revokeSession(token);
     }
-    if (engine_session) {
-      engine_session.value = '';
-      engine_session.maxAge = 0;
-    }
+    clearSessionCookie(cookie, headers as Record<string, string | undefined>, request);
 
     return { success: true, message: 'Logged out successfully' };
   })
@@ -775,7 +814,7 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
   })
 
   // 11. Customer Account Registration & Session Issuance (From Door QR, Live Ticket, or Register Page)
-  .post('/customer/register', async ({ body, set, cookie: { engine_session } }) => {
+  .post('/customer/register', async ({ body, headers, request, set, cookie }) => {
     const { name, phone, username, email, password } = body as {
       name: string;
       phone?: string;
@@ -881,13 +920,9 @@ export const authRoutes = new Elysia({ prefix: '/api/auth' })
         );
       }
 
-      // 3. Issue zero-trust 30-day session token
+      // 3. Issue hardened session token cookie
       const session = await authService.createSession(user.id);
-      engine_session.value = session.token;
-      engine_session.httpOnly = true;
-      engine_session.sameSite = 'lax';
-      engine_session.path = '/';
-      engine_session.maxAge = 30 * 24 * 60 * 60;
+      setSessionCookie(cookie, session.token, headers as Record<string, string | undefined>, request);
 
       return {
         success: true,

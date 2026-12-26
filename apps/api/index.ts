@@ -36,6 +36,7 @@ import { mediaRoutes } from './src/routes/media.routes';
 import { sweepMediaTempFiles } from './src/services/media.service';
 import { compressionManager } from './src/engine/compression-manager';
 import { isAllowedOrigin } from './src/security/cors-validator';
+import { extractSessionToken } from './src/security/route-auth';
 import { applySecurityHeaders } from './src/security/headers';
 import { memoryStore } from './src/db/repositories/store';
 import { cacheService } from './src/cache/cache.service';
@@ -93,10 +94,11 @@ const app = new Elysia()
         'Accept',
         'x-partner-id',
         'x-admin-key',
+        'X-Walkin-Token',
         'X-Requested-With',
         'Accept-Encoding',
       ],
-      exposeHeaders: ['Content-Length', 'Content-Encoding', 'X-Cache-Engine'],
+      exposeHeaders: ['Content-Length', 'Content-Encoding', 'X-Cache-Engine', 'Retry-After'],
       maxAge: 86400,
       preflight: true,
     })
@@ -140,27 +142,23 @@ const app = new Elysia()
       headers: responseHeaders,
     });
   })
-  .get('/api/health', () => ({
-    status: 'ok',
-    timestamp: Date.now(),
-    uptime: process.uptime(),
-  }))
+  .get('/api/health', async ({ headers, cookie }) => {
+    const token = extractSessionToken(headers as Record<string, string | undefined>, cookie as Record<string, { value?: unknown }>);
+    const user = token ? await authService.validateSession(token) : null;
+    if (user?.role === 'SUPER_ADMIN') {
+      return {
+        status: 'ok',
+        timestamp: Date.now(),
+        uptime: process.uptime(),
+      };
+    }
+    return { status: 'ok' };
+  })
+  // Canonical API prefix contract (F-07.4):
+  //   /api/*    -> core salons, queue, auth, payments, loyalty, coupons, wallets, referrals, admin, media
+  //   /api/v1/* -> appointments, payouts, partners (legacy v1 landing-config alias removed below)
   // Public Dynamic Landing Page Configuration (Sub-10ms Cached)
   .get('/api/public/landing-config', async () => {
-    return await cacheService.getOrSet(
-      'landing_page_config',
-      async () => {
-        const settings = repository.getPlatformSettings();
-        const landingConfig = settings.landingPageConfig || defaultPlatformSettings.landingPageConfig;
-        return {
-          success: true,
-          data: landingConfig,
-        };
-      },
-      60
-    );
-  })
-  .get('/api/v1/public/landing-config', async () => {
     return await cacheService.getOrSet(
       'landing_page_config',
       async () => {

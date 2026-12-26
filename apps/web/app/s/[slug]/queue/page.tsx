@@ -3,7 +3,7 @@
 import React, { useEffect, useState, use, useMemo, useRef, useCallback } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { api, getAuthToken, isSalonNotFoundError, pickPublicSalonCache } from "@/lib/api";
+import { api, getAuthToken, isSalonNotFoundError, pickPublicSalonCache, setWalkinToken } from "@/lib/api";
 import type { Salon, Ticket } from "@/lib/api";
 import { useSalonSocket } from "@/lib/use-salon-socket";
 import { useAuth } from "@/lib/auth-context";
@@ -673,6 +673,7 @@ export default function DedicatedQueuePage({ params }: { params: Promise<{ slug:
     setCancelling(true);
     try {
       await api.queue.cancel(myTicket.id, "Customer left");
+      setWalkinToken(myTicket.id, null);
       setMyTicket(null);
       if (typeof window !== "undefined") {
         localStorage.removeItem(`ticket_${slug}`);

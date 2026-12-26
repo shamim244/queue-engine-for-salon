@@ -188,11 +188,11 @@ describe("Point 1 & Point 2: Free Testing Tier & Manual Payment Approval Workflo
       salonId: onboardRes.salon.id,
     });
 
-    // Submit manual UTR
+    // Submit manual 12-digit numeric UTR (for admin rejection test)
     await paymentService.submitManualPayment({
       orderId: orderRes.orderId,
       provider: "UPI_QR",
-      utrNumber: "000000FAKEUTR",
+      utrNumber: "000000123456",
     });
 
     // Admin rejects payment

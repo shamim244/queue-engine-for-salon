@@ -1,10 +1,17 @@
 import { Elysia, t } from 'elysia';
+import path from 'path';
 import { repository } from '../db/repository';
 import { stylistRepo } from '../db/repositories/stylist.repo';
 import { queueRepo } from '../db/repositories/queue.repo';
 import { uniquenessService } from '../security/uniqueness.service';
 import { queueEngine } from '../engine/queue-engine';
-import { requireAuthRole, isAuthorizedSalonStaff, extractSessionToken } from '../security/route-auth';
+import {
+  requireAuthRole,
+  isAuthorizedSalonStaff,
+  extractSessionToken,
+  setSessionCookie,
+} from '../security/route-auth';
+import { rateLimiter } from '../security/rate-limiter';
 import { authService, type AuthenticatedUser } from '../auth/auth-service';
 import {
   DEFAULT_CLOSING_TIME,
@@ -32,6 +39,32 @@ async function resolveOptionalAuth(
   return await authService.validateSession(token);
 }
 
+const POSTER_HTML_PATH = path.resolve(import.meta.dir, '../public/poster.html');
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function checkSalonRateLimit(
+  headers: Record<string, string | undefined>,
+  set: any,
+  bucket: string,
+  maxAttempts: number,
+  windowSeconds = 60
+): { ok: true } | { ok: false; body: { success: false; message: string } } {
+  const clientIp = rateLimiter.getClientIp(headers);
+  const result = rateLimiter.checkLimit(`${bucket}:${clientIp}`, maxAttempts, windowSeconds);
+  if (!result.allowed) {
+    set.status = 429;
+    set.headers['Retry-After'] = String(result.retryAfter || windowSeconds);
+    return {
+      ok: false,
+      body: {
+        success: false,
+        message: `Too many requests. Please wait ${result.retryAfter || windowSeconds} seconds before trying again.`,
+      },
+    };
+  }
+  return { ok: true };
+}
+
 function stripInternalSalonFields(salon: Salon): Salon {
   const copy = { ...salon } as Salon & { ownerId?: unknown; passwordHash?: unknown };
   delete copy.ownerId;
@@ -39,22 +72,79 @@ function stripInternalSalonFields(salon: Salon): Salon {
   return copy;
 }
 
-function sanitizeSalonPublic(salon: Salon, includeEnabledWifiPassword = false): Salon {
-  const copy = { ...salon } as Salon & { ownerId?: unknown; passwordHash?: unknown };
-  delete copy.ownerId;
-  delete copy.passwordHash;
-  delete copy.upiPaymentId;
-  delete copy.email;
-  if (!includeEnabledWifiPassword || salon.enableLoungeWifi === false) {
-    delete copy.wifiPassword;
-  }
-  if (Array.isArray(salon.stylists)) {
-    copy.stylists = salon.stylists.map(({ phone: _phone, ...stylist }) => ({
-      ...stylist,
-      phone: '',
-    }));
-  }
-  return copy;
+// Strict allowlist for unauthenticated GET /api/salons listings (F-02)
+function sanitizeSalonPublicListItem(salon: Salon) {
+  return {
+    id: salon.id,
+    name: salon.name,
+    slug: salon.slug,
+    operatingMode: salon.operatingMode,
+    currency: salon.currency,
+    services: Array.isArray(salon.services)
+      ? salon.services.map((srv) => ({
+          name: srv.name,
+          basePrice: srv.basePrice,
+          estimatedDurationMinutes: srv.estimatedDurationMinutes,
+          ...(srv.pricingType ? { pricingType: srv.pricingType } : {}),
+          isAddOn: Boolean(srv.isAddOn),
+          ...(srv.icon ? { icon: srv.icon } : {}),
+        }))
+      : [],
+  };
+}
+
+// Strict allowlist for unauthenticated GET /api/salons/:id storefront & QR check-in (F-02)
+function sanitizeSalonPublicDetail(salon: Salon) {
+  const loungeWifiEnabled = salon.enableLoungeWifi === true;
+  return {
+    id: salon.id,
+    name: salon.name,
+    slug: salon.slug,
+    operatingMode: salon.operatingMode,
+    currency: salon.currency,
+    ...(salon.tagline !== undefined ? { tagline: salon.tagline } : {}),
+    ...(salon.about !== undefined ? { about: salon.about } : {}),
+    ...(salon.operatingHours !== undefined ? { operatingHours: salon.operatingHours } : {}),
+    ...(salon.amenities !== undefined ? { amenities: salon.amenities } : {}),
+    ...(salon.announcement !== undefined ? { announcement: salon.announcement } : {}),
+    ...(salon.announcementActive !== undefined ? { announcementActive: salon.announcementActive } : {}),
+    ...(salon.googleMapsUrl !== undefined ? { googleMapsUrl: salon.googleMapsUrl } : {}),
+    ...(salon.instagramHandle !== undefined ? { instagramHandle: salon.instagramHandle } : {}),
+    ...(salon.enableLoungeWifi !== undefined ? { enableLoungeWifi: salon.enableLoungeWifi } : {}),
+    ...(salon.enableScreenWakeLock !== undefined ? { enableScreenWakeLock: salon.enableScreenWakeLock } : {}),
+    ...(loungeWifiEnabled && salon.wifiSsid !== undefined ? { wifiSsid: salon.wifiSsid } : {}),
+    ...(loungeWifiEnabled && salon.wifiPassword !== undefined ? { wifiPassword: salon.wifiPassword } : {}),
+    services: Array.isArray(salon.services)
+      ? salon.services.map((srv) => ({
+          id: srv.id,
+          name: srv.name,
+          basePrice: srv.basePrice,
+          estimatedDurationMinutes: srv.estimatedDurationMinutes,
+          ...(srv.pricingType ? { pricingType: srv.pricingType } : {}),
+          isAddOn: Boolean(srv.isAddOn),
+          ...(srv.icon ? { icon: srv.icon } : {}),
+        }))
+      : [],
+    stylists: Array.isArray(salon.stylists)
+      ? salon.stylists.map((stylist) => ({
+          id: stylist.id,
+          name: stylist.name,
+          isActive: stylist.isActive,
+          historicalAvgDurationMinutes: stylist.historicalAvgDurationMinutes,
+        }))
+      : [],
+  };
+}
+
+function buildSalonLinks(slug: string) {
+  return {
+    poster: `/api/salons/${slug}/poster`,
+    customer: `/s/${slug}`,
+    station: `/s/${slug}/station`,
+    barber: `/s/${slug}/station`,
+    desk: `/s/${slug}/station`,
+    tv: `/s/${slug}/tv`,
+  };
 }
 
 function buildSalonExpiryPolicyResponse(salon: Salon) {
@@ -105,7 +195,10 @@ async function authorizeSalonPolicyMutation(
 }
 
 export const salonRoutes = new Elysia({ prefix: '/api/salons' })
-  .get('/', async ({ query, headers, cookie }) => {
+  .get('/', async ({ query, headers, cookie, set }) => {
+    const rl = checkSalonRateLimit(headers as any, set, 'salon:read', 60, 60);
+    if (!rl.ok) return rl.body;
+
     const [allSalons, user] = await Promise.all([
       repository.getAllSalons(),
       resolveOptionalAuth(headers as any, cookie as any),
@@ -122,11 +215,14 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         .map(stripInternalSalonFields);
     }
 
-    return allSalons.map((s) => sanitizeSalonPublic(s, false));
+    return allSalons.map(sanitizeSalonPublicListItem);
   })
 
-  // 0. Real-Time Slug Availability & Collision Check
-  .get('/check-slug', async ({ query, set }) => {
+  // 0. Real-Time Slug Availability & Collision Check (rate-limited: 30/min/IP)
+  .get('/check-slug', async ({ query, headers, set }) => {
+    const rl = checkSalonRateLimit(headers as any, set, 'salon:check-slug', 30, 60);
+    if (!rl.ok) return rl.body;
+
     const rawSlug = (query.slug || '').trim();
     if (!rawSlug) {
       set.status = 400;
@@ -140,15 +236,25 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
     const result = await uniquenessService.checkSlug(rawSlug);
     return {
       success: true,
-      ...result,
+      available: result.available,
+      value: result.value,
       slug: result.value,
+      ...(result.collisionType ? { collisionType: result.collisionType } : {}),
+      ...(result.reason ? { reason: result.reason } : {}),
+      suggestions: result.suggestions,
     };
   })
 
-  // 1. Salon Self-Registration (Static route first)
-  .post('/register', async ({ body, headers, cookie, set }) => {
+  // 1. Salon Self-Registration (Static route first; provisions org + owner when email/password supplied)
+  .post('/register', async ({ body, headers, cookie, request, set }) => {
+    let createdSalonId: string | null = null;
+    let createdOrgId: string | null = null;
     try {
-      if (body.organizationId) {
+      const hasEmail = Boolean(body.email && body.email.trim());
+      const hasPassword = Boolean(body.password && body.password.length > 0);
+
+      let targetOrganizationId = body.organizationId;
+      if (targetOrganizationId) {
         const user = await resolveOptionalAuth(headers as any, cookie as any);
         if (!user) {
           set.status = 401;
@@ -159,24 +265,79 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         }
         if (user.role !== 'SUPER_ADMIN') {
           const userOrgId = user.organizationId || user.organization?.id || null;
-          if (
-            !['SALON_OWNER', 'BRANCH_MANAGER'].includes(user.role) ||
-            !userOrgId ||
-            userOrgId !== body.organizationId
-          ) {
+          const allowedRoles: UserRole[] =
+            hasEmail || hasPassword ? ['SALON_OWNER'] : ['SALON_OWNER', 'BRANCH_MANAGER'];
+          if (!allowedRoles.includes(user.role) || !userOrgId || userOrgId !== targetOrganizationId) {
             set.status = 403;
             return {
               success: false,
-              message: 'Forbidden: Cannot register salon under another organization',
+              message:
+                hasEmail || hasPassword
+                  ? 'Forbidden: Only organization owner or super admin can provision a new owner account'
+                  : 'Forbidden: Cannot register salon under another organization',
             };
           }
         }
       }
 
+      if (hasEmail !== hasPassword) {
+        set.status = 422;
+        return {
+          type: 'validation',
+          on: 'body',
+          found: {
+            email: hasEmail ? 'provided' : 'missing',
+            password: hasPassword ? 'provided' : 'missing',
+          },
+          message: 'Both email and password are required to provision an owner account.',
+        };
+      }
+
+      let cleanEmail: string | null = null;
+      if (hasEmail && hasPassword) {
+        cleanEmail = body.email!.trim().toLowerCase();
+        if (!EMAIL_REGEX.test(cleanEmail)) {
+          set.status = 422;
+          return {
+            type: 'validation',
+            on: 'body',
+            found: { email: cleanEmail },
+            message: 'A valid email address is required.',
+          };
+        }
+        if (body.password!.length < 6) {
+          set.status = 422;
+          return {
+            type: 'validation',
+            on: 'body',
+            found: { password: 'too_short' },
+            message: 'Password must be at least 6 characters long.',
+          };
+        }
+        const existingEmail = await authService.getUserByEmail(cleanEmail);
+        if (existingEmail) {
+          set.status = 409;
+          return {
+            success: false,
+            message: `An account with email '${cleanEmail}' is already registered.`,
+          };
+        }
+      }
+
+      let organization = null;
+      if (cleanEmail && !targetOrganizationId) {
+        organization = await repository.createOrganization({
+          name: body.name,
+          tier: 'FREE',
+        });
+        targetOrganizationId = organization.id;
+        createdOrgId = organization.id;
+      }
+
       const salon = await repository.createSalon({
         name: body.name,
         slug: body.slug,
-        organizationId: body.organizationId,
+        organizationId: targetOrganizationId,
         phone: body.phone,
         operatingMode: body.operatingMode,
         currency: body.currency,
@@ -186,19 +347,76 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
         stylists: body.stylists,
         services: body.services,
       });
+      createdSalonId = salon.id;
+
+      if (!cleanEmail) {
+        return {
+          success: true,
+          salon,
+          links: buildSalonLinks(salon.slug),
+        };
+      }
+
+      // Resolve unique username from ownerUsername or email local-part
+      let username = body.ownerUsername?.trim().toLowerCase();
+      if (username) {
+        const existingUser = await authService.getUserByUsername(username);
+        if (existingUser) {
+          throw new Error(`Username '${username}' is already taken.`);
+        }
+      } else {
+        const base = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/g, '').slice(0, 15) || 'owner';
+        username = base;
+        let suffix = 0;
+        while (await authService.getUserByUsername(username)) {
+          suffix += 1;
+          username = `${base}_${Math.random().toString(36).slice(2, 6)}`;
+          if (suffix > 5) break;
+        }
+      }
+
+      // Mass-assignment guard: role is hardcoded to SALON_OWNER
+      const ownerUser = await authService.createUser({
+        username,
+        fullName: body.ownerName?.trim() || body.name.trim(),
+        email: cleanEmail,
+        password: body.password!,
+        role: 'SALON_OWNER',
+        organizationId: salon.organizationId,
+        salonId: salon.id,
+        phone: body.phone,
+      });
+
+      const session = await authService.createSession(ownerUser.id, {
+        ip: rateLimiter.getClientIp(headers as any),
+        userAgent: (headers as any)['user-agent'] || undefined,
+      });
+      setSessionCookie(cookie as any, session.token, headers as any, request);
+
       return {
         success: true,
         salon,
-        links: {
-          poster: `/poster.html?salon=${salon.slug}`,
-          customer: `/s/${salon.slug}`,
-          station: `/s/${salon.slug}/station`,
-          barber: `/s/${salon.slug}/station`,
-          desk: `/s/${salon.slug}/station`,
-          tv: `/s/${salon.slug}/tv`,
-        }
+        ...(organization ? { organization } : {}),
+        token: session.token,
+        owner: {
+          id: ownerUser.id,
+          username: ownerUser.username,
+          fullName: ownerUser.fullName,
+          email: ownerUser.email,
+          role: ownerUser.role,
+          organizationId: ownerUser.organizationId,
+          salonId: ownerUser.salonId,
+        },
+        links: buildSalonLinks(salon.slug),
       };
     } catch (err: any) {
+      if (createdSalonId) {
+        await repository.deleteSalon(createdSalonId).catch(() => {});
+      }
+      if (createdOrgId) {
+        const { memoryStore } = await import('../db/repositories/store');
+        memoryStore.organizations.delete(createdOrgId);
+      }
       set.status = 400;
       return { message: err.message };
     }
@@ -208,6 +426,10 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
       slug: t.Optional(t.String()),
       organizationId: t.Optional(t.String()),
       phone: t.String(),
+      email: t.Optional(t.String()),
+      password: t.Optional(t.String()),
+      ownerName: t.Optional(t.String()),
+      ownerUsername: t.Optional(t.String()),
       operatingMode: t.Optional(t.String()),
       currency: t.Optional(t.String()),
       wifiSsid: t.Optional(t.String()),
@@ -366,19 +588,46 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
     })
   })
 
-  // 1.4 Get Salon Stylist & Station Quota
-  .get('/:id/quota', async ({ params, set }) => {
-    const salon = (await repository.getSalonBySlug(params.id)) ||
-                  (await repository.getAllSalons()).find(s => s.id === params.id);
-    if (!salon) {
-      set.status = 404;
-      return { success: false, message: 'Salon not found' };
-    }
-    const quota = await repository.checkSalonStylistQuota(salon.id);
+  // 1.4 Get Salon Stylist & Station Quota (auth + tenant-scoped; F-02)
+  .get('/:id/quota', async ({ params, headers, cookie, set }) => {
+    const rl = checkSalonRateLimit(headers as any, set, 'salon:read', 60, 60);
+    if (!rl.ok) return rl.body;
+
+    const auth = await authorizeSalonPolicyMutation(
+      params.id,
+      headers,
+      cookie,
+      set,
+      SALON_OPERATIONAL_ROLES
+    );
+    if (!auth.ok) return auth.body;
+
+    const quota = await repository.checkSalonStylistQuota(auth.salon.id);
     return {
       success: true,
       ...quota,
     };
+  })
+
+  // 1.4.1 Printable Mirror Poster HTML (proxied cleanly via /api/* in production; F-07.2)
+  .get('/:id/poster', async ({ params, headers, set }) => {
+    const rl = checkSalonRateLimit(headers as any, set, 'salon:read', 60, 60);
+    if (!rl.ok) return rl.body;
+
+    const salon = await repository.getSalonBySlug(params.id);
+    if (!salon) {
+      set.status = 404;
+      return { success: false, message: 'Salon not found' };
+    }
+
+    const html = await Bun.file(POSTER_HTML_PATH).text();
+    return new Response(html, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=60',
+      },
+    });
   })
 
   // 1.5 Get Effective Queue Expiry Policy (Platform Default vs Salon Owner Override)
@@ -461,8 +710,11 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
     }
   )
 
-  // 2. Get Salon by Slug or ID
+  // 2. Get Salon by Slug or ID (rate-limited: 60/min/IP; strict public allowlist for unauth callers)
   .get('/:id', async ({ params, headers, cookie, set }) => {
+    const rl = checkSalonRateLimit(headers as any, set, 'salon:read', 60, 60);
+    if (!rl.ok) return rl.body;
+
     const [salon, user] = await Promise.all([
       repository.getSalonBySlug(params.id),
       resolveOptionalAuth(headers as any, cookie as any),
@@ -479,7 +731,7 @@ export const salonRoutes = new Elysia({ prefix: '/api/salons' })
       set.headers['Cache-Control'] = 'private, no-store';
     }
     return {
-      salon: isAuthorized ? stripInternalSalonFields(salon) : sanitizeSalonPublic(salon, true),
+      salon: isAuthorized ? stripInternalSalonFields(salon) : sanitizeSalonPublicDetail(salon),
       activeQueueCount,
     };
   })

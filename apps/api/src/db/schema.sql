@@ -295,6 +295,7 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   completed_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_payment_orders_utr_number (utr_number),
   INDEX idx_order_status (status, target_type),
   INDEX idx_order_org (organization_id, created_at),
   INDEX idx_order_salon (salon_id, created_at)

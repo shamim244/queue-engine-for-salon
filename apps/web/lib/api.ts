@@ -701,6 +701,7 @@ const SESSION_STORAGE_KEYS = [
 
 const SESSION_STORAGE_PREFIXES = [
   "ticket_",
+  "walkin_token_",
   "station_offline_cache_",
   "station_daily_summary_",
   "station_cash_tips_",
@@ -795,9 +796,97 @@ export function clearClientSessionStorage() {
     }
   } catch {}
   const secure = getCookieSecureFlag();
+  if (secure) {
+    document.cookie = `__Host-engine_session=; path=/; max-age=0; SameSite=Lax; Secure`;
+  }
   document.cookie = `engine_token=; path=/; max-age=0; SameSite=Lax${secure}`;
   document.cookie = `engine_session=; path=/; max-age=0; SameSite=Lax${secure}`;
   document.cookie = `auth_token=; path=/; max-age=0; SameSite=Lax${secure}`;
+}
+
+const WALKIN_TOKEN_PREFIX = "walkin_token_";
+
+export function setWalkinToken(ticketId: string, token: string | null) {
+  if (typeof window === "undefined" || !ticketId) return;
+  try {
+    if (token) {
+      localStorage.setItem(`${WALKIN_TOKEN_PREFIX}${ticketId}`, token);
+    } else {
+      localStorage.removeItem(`${WALKIN_TOKEN_PREFIX}${ticketId}`);
+    }
+  } catch {}
+}
+
+function decodeJwtPayloadUnsafe(token: string): Record<string, any> | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+}
+
+function normalizePhoneTail(phone?: string | null): string {
+  if (!phone) return "";
+  const digits = phone.replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+export function getWalkinToken(opts?: {
+  ticketId?: string;
+  salonId?: string;
+  phone?: string;
+}): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    if (opts?.ticketId) {
+      return localStorage.getItem(`${WALKIN_TOKEN_PREFIX}${opts.ticketId}`);
+    }
+    const targetSalon = opts?.salonId || "";
+    const targetPhone = normalizePhoneTail(opts?.phone);
+    let opaqueFallback: string | null = null;
+    let salonMatch: string | null = null;
+    let phoneMatch: string | null = null;
+    let anyJwt: string | null = null;
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(WALKIN_TOKEN_PREFIX)) continue;
+      const token = localStorage.getItem(key);
+      if (!token) continue;
+      const payload = decodeJwtPayloadUnsafe(token);
+      if (!payload) {
+        if (!opaqueFallback) opaqueFallback = token;
+        continue;
+      }
+      if (!anyJwt) anyJwt = token;
+      const payloadPhone = normalizePhoneTail(payload.phone);
+      const matchesSalon = Boolean(targetSalon && payload.salonId === targetSalon);
+      const matchesPhone = Boolean(targetPhone && payloadPhone && payloadPhone === targetPhone);
+      if (matchesSalon && matchesPhone) return token;
+      if (matchesSalon && !salonMatch) salonMatch = token;
+      if (matchesPhone && !phoneMatch) phoneMatch = token;
+    }
+
+    if (targetSalon || targetPhone) {
+      return salonMatch || phoneMatch || opaqueFallback;
+    }
+    return anyJwt || opaqueFallback;
+  } catch {
+    return null;
+  }
+}
+
+function buildWalkinHeaders(opts?: {
+  ticketId?: string;
+  salonId?: string;
+  phone?: string;
+}): Record<string, string> | undefined {
+  const token = getWalkinToken(opts);
+  return token ? { "X-Walkin-Token": token } : undefined;
 }
 
 export function getAuthToken(options?: { includePartner?: boolean }): string | null {
@@ -808,8 +897,11 @@ export function getAuthToken(options?: { includePartner?: boolean }): string | n
     const partnerToken = localStorage.getItem("engine_partner_token");
     if (partnerToken) return partnerToken;
   }
-  const match = document.cookie.match(/(?:^|;\s*)(?:engine_session|engine_token|auth_token)=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
+  for (const name of ["__Host-engine_session", "engine_session", "engine_token", "auth_token"]) {
+    const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+    if (match) return decodeURIComponent(match[1]);
+  }
+  return null;
 }
 
 export function setAuthToken(token: string | null) {
@@ -864,7 +956,7 @@ export async function request<T>(endpoint: string, options: RequestInit = {}): P
 
   const canDedup = method === "GET" && !options.signal;
   const dedupKey = canDedup
-    ? `${url}|${headers["Authorization"] || ""}|${headers["x-partner-id"] || ""}`
+    ? `${url}|${headers["Authorization"] || ""}|${headers["X-Walkin-Token"] || ""}|${headers["x-partner-id"] || ""}`
     : "";
 
   if (canDedup) {
@@ -960,6 +1052,10 @@ export async function request<T>(endpoint: string, options: RequestInit = {}): P
       const err = new Error(errorMsg);
       (err as any).status = response.status;
       (err as any).data = errorData;
+      const retryAfter = response.headers?.get?.("Retry-After");
+      if (retryAfter) {
+        (err as any).retryAfter = retryAfter;
+      }
       throw err;
     }
 
@@ -1463,7 +1559,7 @@ export const api = {
   },
 
   queue: {
-    checkIn: (data: {
+    checkIn: async (data: {
       salonSlug: string;
       customerName: string;
       customerPhone?: string;
@@ -1471,11 +1567,19 @@ export const api = {
       addOnIds?: string[];
       stylistId?: string | null;
       couponCode?: string;
-    }) =>
-      request<{ success: boolean; ticket: Ticket }>("/api/queue/checkin", {
-        method: "POST",
-        body: JSON.stringify(data),
-      }),
+    }) => {
+      const res = await request<{ success: boolean; ticket: Ticket; walkinToken?: string }>(
+        "/api/queue/checkin",
+        {
+          method: "POST",
+          body: JSON.stringify(data),
+        }
+      );
+      if (res?.walkinToken && res?.ticket?.id) {
+        setWalkinToken(res.ticket.id, res.walkinToken);
+      }
+      return res;
+    },
 
     quickAdd: (data: {
       salonSlug: string;
@@ -1627,12 +1731,14 @@ export const api = {
     pause: (ticketId: string, reason?: string) =>
       request<{ success: boolean; ticket: Ticket }>("/api/queue/pause", {
         method: "POST",
+        headers: buildWalkinHeaders({ ticketId }),
         body: JSON.stringify({ ticketId, reason }),
       }),
 
     resume: (ticketId: string) =>
       request<{ success: boolean; ticket: Ticket }>("/api/queue/resume", {
         method: "POST",
+        headers: buildWalkinHeaders({ ticketId }),
         body: JSON.stringify({ ticketId }),
       }),
 
@@ -1641,6 +1747,7 @@ export const api = {
     cancel: (ticketId: string, reason?: string) =>
       request<{ success: boolean; ticket: Ticket }>("/api/queue/cancel", {
         method: "POST",
+        headers: buildWalkinHeaders({ ticketId }),
         body: JSON.stringify({ ticketId, reason }),
       }),
 
@@ -1659,7 +1766,9 @@ export const api = {
         totalVisits: number;
         stampsCount: number;
         totalSpent: number;
-      }>(`/api/queue/customer/${encodeURIComponent(phone)}`),
+      }>(`/api/queue/customer/${encodeURIComponent(phone)}`, {
+        headers: buildWalkinHeaders({ phone }),
+      }),
   },
 
 
@@ -2160,7 +2269,9 @@ export const api = {
           unlockedAt: string;
           expiresAt?: string | null;
         }>;
-      }>(`/api/loyalty/customer-cards?phone=${encodeURIComponent(phone)}`),
+      }>(`/api/loyalty/customer-cards?phone=${encodeURIComponent(phone)}`, {
+        headers: buildWalkinHeaders({ phone }),
+      }),
 
     getCard: (salonId: string, phone: string) =>
       request<{
@@ -2176,7 +2287,9 @@ export const api = {
         rewardServiceName: string;
         rewardServicePrice: number;
         activeVouchers: Array<any>;
-      }>(`/api/loyalty/card?salonId=${encodeURIComponent(salonId)}&phone=${encodeURIComponent(phone)}`),
+      }>(`/api/loyalty/card?salonId=${encodeURIComponent(salonId)}&phone=${encodeURIComponent(phone)}`, {
+        headers: buildWalkinHeaders({ salonId, phone }),
+      }),
 
     redeem: (data: { voucherCode: string; salonId: string; ticketId: string }) =>
       request<{ success: boolean; voucher: any; message: string }>("/api/loyalty/redeem", {
@@ -2257,7 +2370,9 @@ export const api = {
           preferredBarberName?: string | null;
           notes?: string | null;
         };
-      }>(`/api/loyalty/customer/profile?phone=${encodeURIComponent(phone)}`),
+      }>(`/api/loyalty/customer/profile?phone=${encodeURIComponent(phone)}`, {
+        headers: buildWalkinHeaders({ phone }),
+      }),
 
     updateProfile: (data: {
       phone: string;
@@ -2268,6 +2383,7 @@ export const api = {
     }) =>
       request<{ success: boolean; profile: any; message: string }>("/api/loyalty/customer/profile", {
         method: "PUT",
+        headers: buildWalkinHeaders({ phone: data.phone }),
         body: JSON.stringify(data),
       }),
   },

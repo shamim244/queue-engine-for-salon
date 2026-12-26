@@ -649,6 +649,15 @@ describe('Group A RBAC & Multi-Tenant Hardening (Salons, Loyalty, Queue Quick-Ad
       ).toBe(200);
       expect(
         (await app.handle(new Request(`http://localhost/api/salons/${salonAId}/quota`))).status
+      ).toBe(401);
+      expect(
+        (
+          await app.handle(
+            new Request(`http://localhost/api/salons/${salonAId}/quota`, {
+              headers: ownerAHeaders,
+            })
+          )
+        ).status
       ).toBe(200);
       expect(
         (await app.handle(new Request(`http://localhost/api/salons/${salonAId}/expiry-policy`))).status

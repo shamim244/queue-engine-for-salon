@@ -13,6 +13,7 @@ import { migration_010_platform_settings_and_landing_config } from './migrations
 import { migration_011_queue_expiry_and_isolation } from './migrations/011_queue_expiry_and_isolation';
 import { migration_012_salon_expiry_override } from './migrations/012_salon_expiry_override';
 import { migration_013_perf_indexes } from './migrations/013_perf_indexes';
+import { migration_014_unique_payment_utr } from './migrations/014_unique_payment_utr';
 
 import { seedDemoData, syncDemoToMySql, memoryStore } from './repository';
 import { authService } from '../auth/auth-service';
@@ -31,6 +32,7 @@ export const allMigrations: Migration[] = [
   migration_011_queue_expiry_and_isolation,
   migration_012_salon_expiry_override,
   migration_013_perf_indexes,
+  migration_014_unique_payment_utr,
 ];
 
 export async function ensureMigrationsTable(db: mysql.Pool): Promise<void> {

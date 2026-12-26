@@ -1,11 +1,58 @@
 import { isMySqlConnected, getDb } from '../mysql';
 import type { LoyaltyCard, LoyaltyVoucher, CustomerGroomingProfile } from '../../engine/types';
 import { memoryStore, toMySqlDatetime } from './store';
+import { parseAndValidateMobile } from '../../security/phone-validator';
 
 function normalizePhone(phone?: string | null): string {
   if (!phone || typeof phone !== 'string') return '';
   const cleaned = phone.trim().replace(/[^0-9]/g, '');
   return cleaned.slice(-10);
+}
+
+export function canonicalizeLoyaltyPhone(phone?: string | null): string {
+  const res = parseAndValidateMobile(phone, '+91');
+  return res.isValid ? res.normalizedPhone : '';
+}
+
+function mergeMemoryGroomingProfiles(e164: string, last10: string): CustomerGroomingProfile | null {
+  let canonical: CustomerGroomingProfile | null = memoryStore.customerProfiles.get(e164) || null;
+  const legacyKeys: string[] = [];
+
+  for (const [key, profile] of memoryStore.customerProfiles.entries()) {
+    if (key === e164) continue;
+    const keyCanonical = canonicalizeLoyaltyPhone(key);
+    const profileCanonical = canonicalizeLoyaltyPhone(profile.phone);
+    if (keyCanonical === e164 || profileCanonical === e164 || normalizePhone(key) === last10) {
+      legacyKeys.push(key);
+      if (!canonical) {
+        canonical = { ...profile, phone: e164 };
+      } else {
+        canonical = {
+          id: canonical.id || profile.id,
+          name:
+            canonical.name && canonical.name !== 'Valued Customer' && canonical.name !== 'Valued Client'
+              ? canonical.name
+              : profile.name || canonical.name,
+          phone: e164,
+          groomingSpecs: canonical.groomingSpecs || profile.groomingSpecs || null,
+          preferredBarberId: canonical.preferredBarberId || profile.preferredBarberId || null,
+          preferredBarberName: canonical.preferredBarberName || profile.preferredBarberName || null,
+          notes: canonical.notes || profile.notes || null,
+        };
+      }
+    }
+  }
+
+  for (const key of legacyKeys) {
+    memoryStore.customerProfiles.delete(key);
+  }
+
+  if (canonical) {
+    canonical = { ...canonical, phone: e164 };
+    memoryStore.customerProfiles.set(e164, canonical);
+  }
+
+  return canonical;
 }
 
 function mapRowToCard(r: any): LoyaltyCard {
@@ -303,31 +350,49 @@ export const loyaltyRepo = {
   },
 
   async getCustomerGroomingProfile(phone: string): Promise<CustomerGroomingProfile | null> {
-    const cleanPhone = normalizePhone(phone);
-    if (!cleanPhone) return null;
+    const e164 = canonicalizeLoyaltyPhone(phone);
+    if (!e164) return null;
+    const last10 = normalizePhone(e164);
 
     if (isMySqlConnected) {
       try {
         const db = getDb();
         const [rows] = await db.query<any[]>(
-          `SELECT id, name, phone, grooming_specs, preferred_barber_id, preferred_barber_name, notes
+          `SELECT id, name, phone, password_hash, grooming_specs, preferred_barber_id, preferred_barber_name, notes
            FROM customers
-           WHERE phone LIKE ? OR phone LIKE ?
-           LIMIT 1`,
-          [`%${cleanPhone}`, `+91${cleanPhone}`]
+           WHERE phone IN (?, ?, ?, ?) OR phone LIKE ?`,
+          [e164, last10, `0${last10}`, `91${last10}`, `%${last10}`]
         );
-        if (rows && rows.length > 0) {
-          const r = rows[0];
-          const profile: CustomerGroomingProfile = {
-            id: r.id,
-            name: r.name,
-            phone: r.phone,
-            groomingSpecs: r.grooming_specs || null,
-            preferredBarberId: r.preferred_barber_id || null,
-            preferredBarberName: r.preferred_barber_name || null,
-            notes: r.notes || null,
+        const matched = (rows || []).filter((r) => canonicalizeLoyaltyPhone(r.phone) === e164);
+        if (matched.length > 0) {
+          // Prefer exact E.164 row, then password-bearing account row
+          matched.sort((a, b) => {
+            const aExact = a.phone === e164 ? 1 : 0;
+            const bExact = b.phone === e164 ? 1 : 0;
+            if (aExact !== bExact) return bExact - aExact;
+            const aPwd = a.password_hash ? 1 : 0;
+            const bPwd = b.password_hash ? 1 : 0;
+            return bPwd - aPwd;
+          });
+          const primary = matched[0];
+          const pickField = (field: string): string | null => {
+            for (const r of matched) {
+              if (typeof r[field] === 'string' && r[field].trim() !== '') return r[field];
+            }
+            return null;
           };
-          memoryStore.customerProfiles.set(cleanPhone, profile);
+          const profile: CustomerGroomingProfile = {
+            id: primary.id,
+            name: primary.name || 'Valued Customer',
+            phone: e164,
+            groomingSpecs: pickField('grooming_specs'),
+            preferredBarberId: pickField('preferred_barber_id'),
+            preferredBarberName: pickField('preferred_barber_name'),
+            notes: pickField('notes'),
+          };
+          // Keep memory cache canonical and deduped
+          mergeMemoryGroomingProfiles(e164, last10);
+          memoryStore.customerProfiles.set(e164, profile);
           return profile;
         }
       } catch (err: any) {
@@ -335,7 +400,7 @@ export const loyaltyRepo = {
       }
     }
 
-    return memoryStore.customerProfiles.get(cleanPhone) || null;
+    return mergeMemoryGroomingProfiles(e164, last10);
   },
 
   async updateCustomerGroomingProfile(
@@ -343,46 +408,164 @@ export const loyaltyRepo = {
     updatesArg?: Partial<CustomerGroomingProfile>
   ): Promise<CustomerGroomingProfile | null> {
     const rawPhone = typeof phoneOrData === 'string' ? phoneOrData : phoneOrData.phone;
-    const updates = typeof phoneOrData === 'string' ? (updatesArg || {}) : phoneOrData;
-    const cleanPhone = normalizePhone(rawPhone);
-    if (!cleanPhone) return null;
+    const rawUpdates = typeof phoneOrData === 'string' ? (updatesArg || {}) : phoneOrData;
+    const e164 = canonicalizeLoyaltyPhone(rawPhone);
+    if (!e164) return null;
+    const last10 = normalizePhone(e164);
+
+    // Explicit allowlist prevents mass-assigning id or phone
+    const safeUpdates: Partial<Pick<CustomerGroomingProfile, 'name' | 'groomingSpecs' | 'preferredBarberId' | 'preferredBarberName' | 'notes'>> = {};
+    if (rawUpdates.name !== undefined) safeUpdates.name = rawUpdates.name;
+    if (rawUpdates.groomingSpecs !== undefined) safeUpdates.groomingSpecs = rawUpdates.groomingSpecs;
+    if (rawUpdates.preferredBarberId !== undefined) safeUpdates.preferredBarberId = rawUpdates.preferredBarberId;
+    if (rawUpdates.preferredBarberName !== undefined) safeUpdates.preferredBarberName = rawUpdates.preferredBarberName;
+    if (rawUpdates.notes !== undefined) safeUpdates.notes = rawUpdates.notes;
+
+    let resolvedId = `cust_${last10}`;
+    let resolvedName = safeUpdates.name || 'Valued Customer';
+    let mergedExisting: CustomerGroomingProfile | null = null;
 
     if (isMySqlConnected) {
       try {
         const db = getDb();
-        await db.query(
-          `UPDATE customers 
-           SET grooming_specs = COALESCE(?, grooming_specs),
-               preferred_barber_id = COALESCE(?, preferred_barber_id),
-               preferred_barber_name = COALESCE(?, preferred_barber_name),
-               notes = COALESCE(?, notes)
-           WHERE phone LIKE ? OR phone LIKE ?`,
-          [
-            updates.groomingSpecs !== undefined ? updates.groomingSpecs : null,
-            updates.preferredBarberId !== undefined ? updates.preferredBarberId : null,
-            updates.preferredBarberName !== undefined ? updates.preferredBarberName : null,
-            updates.notes !== undefined ? updates.notes : null,
-            `%${cleanPhone}`,
-            `+91${cleanPhone}`,
-          ]
+        const [rows] = await db.query<any[]>(
+          `SELECT id, name, phone, password_hash, grooming_specs, preferred_barber_id, preferred_barber_name, notes
+           FROM customers
+           WHERE phone IN (?, ?, ?, ?) OR phone LIKE ?`,
+          [e164, last10, `0${last10}`, `91${last10}`, `%${last10}`]
         );
+        const matched = (rows || []).filter((r) => canonicalizeLoyaltyPhone(r.phone) === e164);
+
+        if (matched.length === 0) {
+          await db.query(
+            `INSERT INTO customers (id, name, phone, grooming_specs, preferred_barber_id, preferred_barber_name, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+               name = VALUES(name),
+               grooming_specs = COALESCE(VALUES(grooming_specs), grooming_specs),
+               preferred_barber_id = COALESCE(VALUES(preferred_barber_id), preferred_barber_id),
+               preferred_barber_name = COALESCE(VALUES(preferred_barber_name), preferred_barber_name),
+               notes = COALESCE(VALUES(notes), notes)`,
+            [
+              resolvedId,
+              resolvedName,
+              e164,
+              safeUpdates.groomingSpecs ?? null,
+              safeUpdates.preferredBarberId ?? null,
+              safeUpdates.preferredBarberName ?? null,
+              safeUpdates.notes ?? null,
+            ]
+          );
+        } else {
+          // Prefer exact E.164 row, then password-bearing account row
+          matched.sort((a, b) => {
+            const aExact = a.phone === e164 ? 1 : 0;
+            const bExact = b.phone === e164 ? 1 : 0;
+            if (aExact !== bExact) return bExact - aExact;
+            const aPwd = a.password_hash ? 1 : 0;
+            const bPwd = b.password_hash ? 1 : 0;
+            return bPwd - aPwd;
+          });
+          const primary = matched[0];
+          const pickField = (field: string): string | null => {
+            for (const r of matched) {
+              if (typeof r[field] === 'string' && r[field].trim() !== '') return r[field];
+            }
+            return null;
+          };
+
+          resolvedId = primary.id;
+          resolvedName = safeUpdates.name || primary.name || 'Valued Customer';
+          const nextSpecs =
+            safeUpdates.groomingSpecs !== undefined ? safeUpdates.groomingSpecs : pickField('grooming_specs');
+          const nextBarberId =
+            safeUpdates.preferredBarberId !== undefined ? safeUpdates.preferredBarberId : pickField('preferred_barber_id');
+          const nextBarberName =
+            safeUpdates.preferredBarberName !== undefined ? safeUpdates.preferredBarberName : pickField('preferred_barber_name');
+          const nextNotes = safeUpdates.notes !== undefined ? safeUpdates.notes : pickField('notes');
+
+          mergedExisting = {
+            id: resolvedId,
+            name: resolvedName,
+            phone: e164,
+            groomingSpecs: nextSpecs,
+            preferredBarberId: nextBarberId,
+            preferredBarberName: nextBarberName,
+            notes: nextNotes,
+          };
+
+          // Delete non-password duplicate legacy rows first so UNIQUE(phone) allows canonicalizing primary to E.164
+          const hasOtherExactE164 = matched.slice(1).some((r) => r.phone === e164);
+          const remainingDuplicates: any[] = [];
+          for (const dup of matched.slice(1)) {
+            if (!dup.password_hash) {
+              await db.query(`DELETE FROM customers WHERE id = ?`, [dup.id]);
+            } else {
+              remainingDuplicates.push(dup);
+            }
+          }
+
+          const canCanonicalizePhone =
+            primary.phone !== e164 &&
+            (!hasOtherExactE164 || !remainingDuplicates.some((r) => r.phone === e164));
+
+          await db.query(
+            `UPDATE customers
+             SET phone = ?,
+                 name = ?,
+                 grooming_specs = ?,
+                 preferred_barber_id = ?,
+                 preferred_barber_name = ?,
+                 notes = ?
+             WHERE id = ?`,
+            [
+              canCanonicalizePhone ? e164 : primary.phone,
+              resolvedName,
+              nextSpecs,
+              nextBarberId,
+              nextBarberName,
+              nextNotes,
+              primary.id,
+            ]
+          );
+
+          // Keep any password-bearing duplicate row synchronized without deleting account data
+          for (const dup of remainingDuplicates) {
+            await db.query(
+              `UPDATE customers
+               SET grooming_specs = ?,
+                   preferred_barber_id = ?,
+                   preferred_barber_name = ?,
+                   notes = ?
+               WHERE id = ?`,
+              [nextSpecs, nextBarberId, nextBarberName, nextNotes, dup.id]
+            );
+          }
+        }
       } catch (err: any) {
         console.warn(`[loyaltyRepo.updateCustomerGroomingProfile] MySQL error: ${err.message}`);
       }
     }
 
-    const existing = memoryStore.customerProfiles.get(cleanPhone) || {
-      id: `cust_${cleanPhone}`,
-      name: updates.name || 'Valued Customer',
-      phone: cleanPhone,
+    const purgedMem = mergeMemoryGroomingProfiles(e164, last10);
+    const baseExisting = mergedExisting || purgedMem || {
+      id: resolvedId,
+      name: resolvedName,
+      phone: e164,
     };
 
     const updated: CustomerGroomingProfile = {
-      ...existing,
-      ...updates,
-      phone: cleanPhone,
+      id: baseExisting.id || resolvedId,
+      name: safeUpdates.name ?? baseExisting.name ?? 'Valued Customer',
+      phone: e164,
+      groomingSpecs: safeUpdates.groomingSpecs !== undefined ? safeUpdates.groomingSpecs : (baseExisting.groomingSpecs ?? null),
+      preferredBarberId:
+        safeUpdates.preferredBarberId !== undefined ? safeUpdates.preferredBarberId : (baseExisting.preferredBarberId ?? null),
+      preferredBarberName:
+        safeUpdates.preferredBarberName !== undefined ? safeUpdates.preferredBarberName : (baseExisting.preferredBarberName ?? null),
+      notes: safeUpdates.notes !== undefined ? safeUpdates.notes : (baseExisting.notes ?? null),
     };
-    memoryStore.customerProfiles.set(cleanPhone, updated);
+    memoryStore.customerProfiles.set(e164, updated);
     return updated;
   },
 

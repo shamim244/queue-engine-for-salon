@@ -148,6 +148,42 @@ export const paymentRepo = {
     return memoryStore.paymentOrders.get(orderId) || null;
   },
 
+  async findOrderByUtr(utrNumber: string, excludeOrderId?: string): Promise<PaymentOrder | null> {
+    const normalized = (utrNumber || '').trim();
+    if (!normalized) return null;
+
+    if (isMySqlConnected) {
+      try {
+        const db = getDb();
+        const [rows] = await db.query<any[]>(
+          excludeOrderId
+            ? `SELECT * FROM payment_orders WHERE (utr_number = ? OR transaction_ref = ?) AND id != ? LIMIT 1`
+            : `SELECT * FROM payment_orders WHERE (utr_number = ? OR transaction_ref = ?) LIMIT 1`,
+          excludeOrderId ? [normalized, normalized, excludeOrderId] : [normalized, normalized]
+        );
+        if (rows && rows.length > 0) {
+          const order = mapRowToOrder(rows[0]);
+          memoryStore.paymentOrders.set(order.id, order);
+          return order;
+        }
+      } catch (err: any) {
+        console.warn(`[paymentRepo.findOrderByUtr] MySQL fallback: ${err.message}`);
+      }
+    }
+
+    for (const order of memoryStore.paymentOrders.values()) {
+      if (excludeOrderId && order.id === excludeOrderId) continue;
+      if (
+        (order.utrNumber && order.utrNumber.trim() === normalized) ||
+        (order.transactionRef && order.transactionRef.trim() === normalized)
+      ) {
+        return order;
+      }
+    }
+
+    return null;
+  },
+
   async updateOrderStatus(
     orderId: string,
     status: PaymentOrderStatus,
@@ -425,15 +461,19 @@ export const paymentRepo = {
   async submitManualPayment(
     orderId: string,
     utrNumber?: string,
-    notes?: string
+    notes?: string,
+    transactionRef?: string
   ): Promise<PaymentOrder | null> {
     const existing = await this.getOrderById(orderId);
     if (!existing) return null;
 
+    const cleanUtr = utrNumber?.trim() || null;
+    const cleanRef = transactionRef?.trim() || cleanUtr || existing.transactionRef || null;
     const updated: PaymentOrder = {
       ...existing,
       status: 'PENDING_APPROVAL',
-      utrNumber: utrNumber || existing.utrNumber || null,
+      utrNumber: cleanUtr || existing.utrNumber || null,
+      transactionRef: cleanRef,
       paymentProofNote: notes || existing.paymentProofNote || null,
       updatedAt: new Date(),
     };
@@ -447,10 +487,11 @@ export const paymentRepo = {
           `UPDATE payment_orders 
            SET status = 'PENDING_APPROVAL', 
                utr_number = ?, 
+               transaction_ref = ?,
                payment_proof_note = ?, 
                updated_at = NOW()
            WHERE id = ?`,
-          [updated.utrNumber, updated.paymentProofNote, orderId]
+          [updated.utrNumber, updated.transactionRef, updated.paymentProofNote, orderId]
         );
       } catch (err: any) {
         console.warn(`[paymentRepo.submitManualPayment] MySQL fallback: ${err.message}`);
@@ -484,6 +525,11 @@ export const paymentRepo = {
       } catch (err: any) {
         console.warn(`[paymentRepo.claimOrderForProcessing] MySQL fallback: ${err.message}`);
       }
+    }
+
+    const mem = memoryStore.paymentOrders.get(orderId);
+    if (mem && mem.status !== fromStatus) {
+      return false;
     }
 
     existing.status = 'PROCESSING';

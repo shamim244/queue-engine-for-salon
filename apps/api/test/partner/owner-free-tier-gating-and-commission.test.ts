@@ -7,6 +7,7 @@ import { organizationRepo } from '../../src/db/repositories/organization.repo';
 import { paymentRepo } from '../../src/db/repositories/payment.repo';
 import { planRepo } from '../../src/db/repositories/plan.repo';
 import { paymentService } from '../../src/payment/payment.service';
+import { authService } from '../../src/auth/auth-service';
 
 describe('Owner Free-Tier Station Gating & In-App Upgrade Commission Flow', () => {
   const app = new Elysia().use(salonRoutes);
@@ -55,9 +56,28 @@ describe('Owner Free-Tier Station Gating & In-App Upgrade Commission Flow', () =
       source: 'ONBOARDING_WIZARD',
     });
 
-    // 4. Test GET /api/salons/:id/quota endpoint
-    const quotaRes = await app.handle(
+    // 3b. Provision owner session for authenticated quota checks (F-02)
+    const ownerUser = await authService.createUser({
+      username: `free_tier_owner_${Date.now()}`,
+      email: `free_tier_${Date.now()}@example.com`,
+      password: 'Password123!',
+      role: 'SALON_OWNER',
+      organizationId: org.id,
+      salonId: salon.id,
+    });
+    const ownerSession = await authService.createSession(ownerUser.id);
+    const ownerAuthHeaders = { Authorization: `Bearer ${ownerSession.token}` };
+
+    // 4. Test GET /api/salons/:id/quota endpoint (401 unauth, 200 authorized owner)
+    const unauthQuotaRes = await app.handle(
       new Request(`http://localhost/api/salons/${salon.id}/quota`)
+    );
+    expect(unauthQuotaRes.status).toBe(401);
+
+    const quotaRes = await app.handle(
+      new Request(`http://localhost/api/salons/${salon.id}/quota`, {
+        headers: ownerAuthHeaders,
+      })
     );
     expect(quotaRes.status).toBe(200);
     const quotaData = await quotaRes.json();
@@ -131,7 +151,9 @@ describe('Owner Free-Tier Station Gating & In-App Upgrade Commission Flow', () =
 
     // 10. Re-check GET /api/salons/:id/quota endpoint
     const newQuotaRes = await app.handle(
-      new Request(`http://localhost/api/salons/${salon.id}/quota`)
+      new Request(`http://localhost/api/salons/${salon.id}/quota`, {
+        headers: ownerAuthHeaders,
+      })
     );
     expect(newQuotaRes.status).toBe(200);
     const newQuotaData = await newQuotaRes.json();
